@@ -1,0 +1,1 @@
+kodi_live_tv_generator.exe --m3u channels.m3u --name "German TV" 
