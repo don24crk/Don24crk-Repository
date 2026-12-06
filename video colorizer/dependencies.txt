@@ -1,2 +1,5 @@
 pip install torch torchvision --index-url https://pytorch.org
 pip install opencv-python numpy timm einops
+
+
+pip install fastapi uvicorn python-multipart
