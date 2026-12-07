@@ -17,3 +17,7 @@ curl -X POST "http://127.0.0.1:8000/colorize" \
   -F "vibrancy=1.26" \
   -F "ref_strength=0.50" \
   --output color_movie.mp4
+
+Automatic CLI & API Usage
+Bash
+python magic_video_colorizer.py -i bw_movie.mp4 -o color_movie.mp4 -r scene1.png scene2.jpg
