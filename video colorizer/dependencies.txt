@@ -4,3 +4,13 @@ Install the required packages in your Python environment:
 Bash
 pip install numpy opencv-python onnx onnxruntime-gpu onnxconverter-common
 Download the .onnx model files linked by instant-high/deoldify-onnx ([https://drive.google.com/drive/folders/1bU9Zj7zGVEujIzvDTb1b9cyWU3s__WQR?usp=sharing](https://drive.google.com/drive/folders/1bU9Zj7zGVEujIzvDTb1b9cyWU3s__WQR?usp=sharing)) and place them in ~/.cache/don24crk_magic_video_colorizer_onnx (or pass --model path\to\model.onnx).
+
+Run the app:
+
+GUI: python magic_video_colorizer.py
+
+Video CLI: python magic_video_colorizer.py video input.mp4 -o output_colorized.mp4 --render-factor 21 --overwrite
+
+Image CLI: python magic_video_colorizer.py image photo.jpg -o photo_colorized.jpg --render-factor 21
+
+FP16 Conversion: python deoldify_onnx_colorizer.py to-fp16 model.onnx -o model_fp16.onnx
