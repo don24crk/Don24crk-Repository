@@ -1,7 +1,6 @@
-pip install torch torchvision --index-url https://pytorch.org
-pip install opencv-python numpy timm einops
+Setup & Usage
+Install the required packages in your Python environment:
 
-pip install fastapi uvicorn python-multipart
-
-install pytorch 2.6.0
-pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu118
+Bash
+pip install numpy opencv-python onnx onnxruntime-gpu onnxconverter-common
+Download the .onnx model files linked by instant-high/deoldify-onnx ([https://drive.google.com/drive/folders/1bU9Zj7zGVEujIzvDTb1b9cyWU3s__WQR?usp=sharing](https://drive.google.com/drive/folders/1bU9Zj7zGVEujIzvDTb1b9cyWU3s__WQR?usp=sharing)) and place them in ~/.cache/don24crk_magic_video_colorizer_onnx (or pass --model path\to\model.onnx).
