@@ -18,6 +18,6 @@ curl -X POST "http://127.0.0.1:8000/colorize" \
   -F "ref_strength=0.50" \
   --output color_movie.mp4
 
-Automatic CLI & API Usage
+Automatic Full-Color Movie Run
 Bash
-python magic_video_colorizer.py -i bw_movie.mp4 -o color_movie.mp4 -r scene1.png scene2.jpg
+python magic_video_colorizer_2.py -i bw_movie.mp4 -o vibrant_color_movie.mp4 -r ref1.png ref2.jpg
