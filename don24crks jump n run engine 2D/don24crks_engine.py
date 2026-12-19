@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pygame
 
+pygame.init()
+
 TITLE = "Giana Sisters - don24crks jump n run engine - Edition"
 AUTHOR = "coded by don24crk"
 
@@ -18,7 +20,7 @@ if getattr(sys, "frozen", False):
 else:
     EXE_DIR = BASE_DIR = Path(__file__).resolve().parent
 
-ASSET_DIR = EXE_DIR / "assets" if (EXE_DIR / "assets").is_dir() else BASE_DIR / "assets"
+ASSET_DIR = EXE_DIR / "giana_assets" if (EXE_DIR / "giana_assets").is_dir() else BASE_DIR / "giana_assets"
 LEVEL_DIR = EXE_DIR / "levels" if (EXE_DIR / "levels").is_dir() else BASE_DIR / "levels"
 
 W, H = 960, 540
@@ -103,6 +105,8 @@ class Sfx:
         self.music: pygame.mixer.Sound | None = None
         self.use_mixer_music = False
         try:
+            if not pygame.get_init():
+                pygame.init()
             if not pygame.mixer.get_init():
                 pygame.mixer.init(SAMPLE_RATE, -16, 1, 512)
             self._build(custom_bgm_path, custom_jump_path)
@@ -204,6 +208,8 @@ class GamepadInput:
 
     def refresh_devices(self) -> None:
         try:
+            if not pygame.get_init():
+                pygame.init()
             if not pygame.joystick.get_init():
                 pygame.joystick.init()
             found: list[pygame.joystick.Joystick] = []
@@ -554,7 +560,7 @@ class Enemy(Body):
             tx = int(ahead_x // TILE)
             foot = tm.at(tx, int((self.y + self.h + 2) // TILE))
             mid = tm.at(tx, int((self.y + self.h / 2) // TILE))
-            if foot not in SOLID_CHARS + "=" or mid in SOLID_CHARS + "^":
+            if foot not in SOLID_CHARS + "=" or mid in SOLID_CHARS:
                 self.dir = -self.dir
 
 
