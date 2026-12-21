@@ -1,0 +1,360 @@
+{
+  "title": "Giana Sisters - don24crks jump n run engine - Edition",
+  "author": "don24crk",
+  "engine": "don24crks_giana.py",
+  "core_engine": "don24crks_engine.py",
+  "std_assets_dir": "giana_assets",
+  "assets_dir": "giana_assets",
+  "tile_size": 24,
+  "max_sprite_size": [
+    24,
+    21
+  ],
+  "level_name": "level3_beispiel",
+  "level_rows": [
+    "ooo                                                                             ",
+    "                                   F        ooo                    ooo          ",
+    "              B?B!B                                                             ",
+    "         oo                                ====     S             B$B?B         ",
+    "        ===            oo                          SS                           ",
+    "                                                  SSS T                         ",
+    "  P  b         E         b e                m b  SScS T       V  b     E        ",
+    "##################   #################M   ################   ###################",
+    "##################   #################    ################   ###################"
+  ],
+  "sheet_tiles": {},
+  "giana_sheets": {
+    "giana_sisters.png": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\sprites\\Giana_Sisters.png",
+    "enemies.png": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\sprites\\Enemies.png",
+    "stage_01.png": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_01.png",
+    "stage_02.png": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_02.png"
+  },
+  "active_stage_sheet": "stage_01.png",
+  "player_sheet_coords": {
+    "normal_right": [
+      [
+        1,
+        1,
+        24,
+        21
+      ],
+      [
+        26,
+        1,
+        24,
+        21
+      ],
+      [
+        51,
+        1,
+        24,
+        21
+      ],
+      [
+        76,
+        1,
+        24,
+        21
+      ],
+      [
+        101,
+        1,
+        24,
+        21
+      ],
+      [
+        126,
+        1,
+        24,
+        21
+      ],
+      [
+        151,
+        1,
+        24,
+        21
+      ]
+    ],
+    "normal_left": [
+      [
+        1,
+        23,
+        24,
+        21
+      ],
+      [
+        26,
+        23,
+        24,
+        21
+      ],
+      [
+        51,
+        23,
+        24,
+        21
+      ],
+      [
+        76,
+        23,
+        24,
+        21
+      ],
+      [
+        101,
+        23,
+        24,
+        21
+      ],
+      [
+        126,
+        23,
+        24,
+        21
+      ],
+      [
+        151,
+        23,
+        24,
+        21
+      ]
+    ],
+    "punk_right": [
+      [
+        1,
+        67,
+        24,
+        21
+      ],
+      [
+        26,
+        67,
+        24,
+        21
+      ],
+      [
+        51,
+        67,
+        24,
+        21
+      ],
+      [
+        76,
+        67,
+        24,
+        21
+      ],
+      [
+        101,
+        67,
+        24,
+        21
+      ],
+      [
+        126,
+        67,
+        24,
+        21
+      ],
+      [
+        151,
+        67,
+        24,
+        21
+      ]
+    ],
+    "punk_left": [
+      [
+        1,
+        89,
+        24,
+        21
+      ],
+      [
+        26,
+        89,
+        24,
+        21
+      ],
+      [
+        51,
+        89,
+        24,
+        21
+      ],
+      [
+        76,
+        89,
+        24,
+        21
+      ],
+      [
+        101,
+        89,
+        24,
+        21
+      ],
+      [
+        126,
+        89,
+        24,
+        21
+      ],
+      [
+        151,
+        89,
+        24,
+        21
+      ]
+    ],
+    "skull": [
+      [
+        1,
+        45,
+        24,
+        21
+      ],
+      [
+        26,
+        45,
+        24,
+        21
+      ],
+      [
+        51,
+        45,
+        24,
+        21
+      ]
+    ],
+    "cheer": [
+      [
+        176,
+        1,
+        24,
+        21
+      ]
+    ]
+  },
+  "enemy_sheet_coords": {
+    "E": {
+      "left": 34,
+      "right": 49,
+      "w": 24,
+      "h": 14,
+      "xs": [
+        1,
+        26,
+        51
+      ],
+      "dead": 76
+    },
+    "e": {
+      "left": 108,
+      "right": 128,
+      "w": 24,
+      "h": 19,
+      "xs": [
+        1,
+        26,
+        51
+      ],
+      "dead": 76
+    },
+    "c": {
+      "left": 148,
+      "right": 159,
+      "w": 20,
+      "h": 10,
+      "xs": [
+        1,
+        22,
+        43,
+        64
+      ],
+      "dead": 85
+    },
+    "m": {
+      "left": 1,
+      "right": 1,
+      "w": 24,
+      "h": 17,
+      "xs": [
+        1,
+        26
+      ],
+      "dead": 51
+    },
+    "F": {
+      "left": 64,
+      "right": 86,
+      "w": 24,
+      "h": 21,
+      "xs": [
+        1,
+        26,
+        51,
+        76
+      ],
+      "dead": null
+    }
+  },
+  "gamepad": {
+    "enabled": true,
+    "deadzone": 0.35
+  },
+  "tilesheet": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_01.png",
+  "tilesheets": [
+    "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_01.png",
+    "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_02.png"
+  ],
+  "spritesheet": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\sprites\\Giana_Sisters.png",
+  "spritesheets": [
+    "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\sprites\\Giana_Sisters.png",
+    "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\sprites\\Enemies.png",
+    "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_01.png",
+    "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\giana_assets\\tiles\\Stage_02.png"
+  ],
+  "spritesheet_frame_w": 24,
+  "spritesheet_frame_h": 21,
+  "player_frames": [],
+  "enemy_frames": [],
+  "tile_variants": {
+    "dirt": [
+      "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\_maker_cache\\clean_dirt.png"
+    ]
+  },
+  "sprites": {
+    "player": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\_maker_cache\\player_coord_normal_right_0.png",
+    "enemy": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\_maker_cache\\enemy_coord_E_left_0.png",
+    "coin": null,
+    "dirt": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\_maker_cache\\clean_dirt.png",
+    "grass": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\_maker_cache\\stage_01_defaults\\grass.png",
+    "plank": "C:\\Users\\Elias\\Downloads\\don24crks_jump_n_run_engine_2D\\dist\\_maker_cache\\stage_01_defaults\\plank.png"
+  },
+  "screens": {
+    "title_text": "GIANA SISTERS - DON24CRKS JUMP N RUN ENGINE - EDITION",
+    "title_bg": null,
+    "gameover_text": "GAME OVER",
+    "gameover_bg": null,
+    "options": {
+      "title": "OPTIONEN",
+      "bg": "",
+      "volume": 0.8,
+      "muted": false,
+      "resolution": "960x540",
+      "fullscreen": false,
+      "controls": {
+        "left": "A / Pfeil links / Pad Stick-X",
+        "right": "D / Pfeil rechts / Pad Stick-X",
+        "jump": "Space / W / Pfeil hoch / Z / Pad A",
+        "pause": "P / ESC / Pad Start",
+        "mute": "M"
+      }
+    }
+  },
+  "audio": {
+    "bgm": null,
+    "jump_sfx": null
+  }
+}
