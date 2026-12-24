@@ -1,0 +1,13 @@
+
+1. Virtuelle Umgebung anlegen & installieren
+
+• Mit pip (Standard):bash
+python3 -m venv .venv
+source .venv/bin/activate   # Windows (PowerShell): .venv\Scripts\Activate.ps1
+pip install --upgrade pip
+pip install faster-whisper
+Verwende Code mit Vorsicht.
+• Mit uv (falls genutzt, sauber auf Python 3.12 gepinnt):bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install faster-whisper
