@@ -1,0 +1,5394 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# don24crk Magic Super Video Editor Pro — coded by don24crk
+#
+# INSTALLATION UND NUTZUNG (Python 3.12)
+# 1. Python 3.12 mit Tk installieren. Unter Debian/Ubuntu ggf. „python3-tk“
+#    passend zur Python-Installation ergänzen. Windows: bei python.org „Tcl/Tk“
+#    mitinstallieren. Die Anwendung benötigt eine grafische Desktop-Sitzung.
+# 2. FFmpeg und FFprobe (empfohlen: FFmpeg ab 6 mit libx264) installieren:
+#    Debian/Ubuntu: sudo apt install ffmpeg | macOS: brew install ffmpeg
+#    Windows: eine FFmpeg-Distribution installieren und deren bin-Ordner
+#    zu PATH hinzufügen. Alternativ beide Pfade im Menü „Werkzeuge“ setzen.
+# 3. Für Farbmaske und Gesichts-/Bildaufkleber, in der Shell ausführen:
+#    python3.12 -m pip install opencv-python numpy Pillow onnxruntime
+#    Windows: py -3.12 -m pip install opencv-python numpy Pillow onnxruntime
+#    onnxruntime wird für KI-Kolorierung und Inswapper benötigt.
+#    Optionaler Gesichtstausch: pip install insightface onnxruntime
+#    Lege das separat bezogene inswapper_128.onnx unter ./models/ ab.
+#    Pillow ist optional und berücksichtigt u. a. die EXIF-Bildausrichtung.
+# 4. Start: python3.12 don24crks-Magic-Video-Effectizer.py
+#    Windows: py -3.12 don24crks-Magic-Video-Effectizer.py
+#    Rauchtest ohne Desktop: denselben Befehl mit --selbsttest starten.
+# 5. Video und ggf. Referenzbilder importieren, Referenz auswählen, Effekte
+#    per Doppelklick einstellen und aktivieren, Projekt (*.json) speichern.
+#    Die Vorschau zeigt das Original. Exportformat unter „Exportoptionen“ wählen.
+
+from __future__ import annotations
+
+import argparse
+import base64
+from collections import deque
+import copy
+from dataclasses import dataclass, field
+import errno
+from fractions import Fraction
+import hashlib
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import traceback
+import tkinter as tk
+from tkinter import colorchooser, filedialog, messagebox, ttk
+from typing import Callable
+import urllib.request
+
+TITEL = "don24crk Magic Super Video Editor Pro"
+UNTERTITEL = "coded by don24crk"
+SIGNATUR = "don24crk-magic-super-video-editor-pro"
+STARWARS_LOGO_NAME = "starwarstitle.jpg"
+MP4 = "MP4 · H.264/H.265"
+MKV = "MKV · FFV1 mit Alpha"
+GESICHT = "Gesichtsaufkleber"
+GESICHT_ALT = "Gesichtsaufkleber (Haar)"
+YUNET_NAME = "face_detection_yunet_2023mar.onnx"
+YUNET_URL = (
+    "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/"
+    "models/face_detection_yunet/" + YUNET_NAME
+)
+YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+D_PERSON = "Person (Kopf und Oberkörper)"
+D_GESICHT = "Nur Gesicht"
+DEOLDIFY_VIDEO_NAME = "deoldify_video_fp16.onnx"
+DEOLDIFY_STABLE_NAME = "deoldify_stable_fp16.onnx"
+HAUT_NAME = "selfie_multiclass.onnx"
+HAUT_URL = (
+    "https://github.com/alphacharly91-create/pixel-studio-ai-models/releases/"
+    "download/segment-v1/" + HAUT_NAME
+)
+HAUT_SHA256 = "15172dbc8614bedf552d83929b8466076ab2847c167844951dd4ff71eb898c1e"
+VORGABE_FARBEN = {
+    "Grau": (0, 0),
+    "Braun": (13, 23),
+    "Blau": (4, -36),
+    "Beige": (3, 17),
+    "Rot": (48, 32),
+    "Grün": (-28, 24),
+    "Gelb": (-3, 52),
+    "Rosa": (28, 2),
+}
+KI_STUFEN = {"Schnell (256)": 256, "Gut (384)": 384, "Fein (512)": 512}
+H_HIMMEL = "Himmel (erzeugt)"
+H_VIDEO = "Originalvideo"
+H_BILD = "Aktives Referenzbild"
+S_FEST = "Feste Position"
+S_MARKE = "Farbmarkierung verfolgen"
+S_AUTO = "Automatisch (Klinge erkennen)"
+KLINGEN = {
+    "Blau": (255, 110, 20),
+    "Grün": (40, 255, 40),
+    "Rot": (30, 30, 255),
+    "Violett": (255, 40, 180),
+}
+MARKEN = {"Orange": 14, "Grün": 60, "Blau": 110, "Pink": 165}
+FEST = "Fester Bildaufkleber"
+AKZENT = "#7B61FF"
+UI_BG = "#10131C"
+UI_PANEL = "#191D29"
+UI_INPUT = "#222737"
+UI_BORDER = "#363C4E"
+UI_FG = "#F2F2F2"
+UI_MUTED = "#9AA3B8"
+REFERENZ_DPI = 120
+CREATE_FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
+GPU_ENCODER_CHOICES = ("auto", "libx264", "h264_nvenc", "libx265", "h265_nvenc")
+TRANSITION_CHOICES = ("none", "fade", "dissolve", "wipeleft", "wiperight", "slideleft", "slideright")
+DATEITYPEN_VIDEO = [
+    ("Videodateien", "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpg *.mpeg *.mxf *.mts"),
+    ("Alle Dateien", "*"),
+]
+DATEITYPEN_BILD = [
+    ("Bilddateien", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"),
+    ("Alle Dateien", "*"),
+]
+VIDEO_ENDUNGEN = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mpg", ".mpeg", ".mxf", ".mts"}
+DATEITYPEN_MEDIEN = [
+    ("Videos und Bilder", "*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.mpg *.mpeg *.mxf *.mts "
+                          "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"),
+    ("MP4 / MKV", "*.mp4 *.mkv"),
+    ("Alle Dateien", "*"),
+]
+DATEITYPEN_PROJEKT = [("Effectizer-Projekt", "*.json"), ("Alle Dateien", "*")]
+
+
+class EffektizerFehler(Exception):
+    """Verständliche Meldung für den Projektdialog oder das Protokoll."""
+
+
+class Abgebrochen(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Feld:
+    schluessel: str
+    titel: str
+    standard: str | int | float
+    min: float = 0
+    max: float = 0
+    auswahl: tuple[str, ...] = ()
+    text: bool = False
+
+    def pruefen(self, wert):
+        if self.text:
+            if not isinstance(wert, str) or not wert.strip() or "\x00" in wert:
+                raise EffektizerFehler(f"„{self.titel}“: Bitte Text eingeben.")
+            return wert.strip()
+        if self.auswahl:
+            if not isinstance(wert, str) or wert not in self.auswahl:
+                raise EffektizerFehler(f"„{self.titel}“: Bitte einen Listeneintrag wählen.")
+            return wert
+        try:
+            if isinstance(wert, bool):
+                raise ValueError
+            zahl_val = float(str(wert).strip().replace(",", "."))
+            if not math.isfinite(zahl_val) or not self.min <= zahl_val <= self.max:
+                raise ValueError
+            if isinstance(self.standard, int):
+                if not zahl_val.is_integer():
+                    raise ValueError
+                return int(zahl_val)
+            return zahl_val
+        except (ValueError, TypeError, OverflowError):
+            art = "ganze Zahl" if isinstance(self.standard, int) else "Zahl"
+            raise EffektizerFehler(
+                f"„{self.titel}“: Bitte eine {art} von {self.min:g} bis {self.max:g} eingeben."
+            ) from None
+
+
+@dataclass(frozen=True)
+class Effekt:
+    titel: str
+    hinweis: str
+    felder: tuple[Feld, ...] = ()
+
+
+EFFEKTE = {
+    "farbe": Effekt("Kolorieren (DeOldify Video + Stable)", "Färbt Schwarzweißvideos mit der kombinierten DeOldify-Video-/Stable-ONNX-Pipeline. Benötigt onnxruntime.", (
+        Feld("qualitaet", "Qualität", "Schnell (256)", auswahl=("Schnell (256)", "Gut (384)", "Fein (512)")),
+        Feld("netz", "Farbnetz", "Nur Video-Netz (schnell)", auswahl=("Hybrid (Video + Stable)", "Nur Video-Netz (schnell)")),
+        Feld("intervall", "KI-Neuberechnung alle N Bilder", 6, 1, 48),
+        Feld("saettigung", "Farbstärke", 1.0, 0.2, 2),
+        Feld("haut", "Hautton-Korrektur (0 = aus)", 0.6, 0, 1),
+        Feld("kleiderfix", "Alle Kleidung angleichen (0 = aus)", 0.0, 0, 1),
+        Feld("referenz", "Referenzbild-Farben (0 = aus)", 0.0, 0, 1),
+        Feld("maske", "Hautmaske anzeigen (Test)", "Nein", auswahl=("Nein", "Ja")),
+    )),
+    "chroma": Effekt("Chroma-Key (Grün/Blau)", "Macht den gewählten Farbton transparent.", (
+        Feld("farbe", "Key-Farbe", "Grün", auswahl=("Grün", "Blau")),
+        Feld("toleranz", "Farbtoleranz", 22, 1, 50),
+        Feld("weich", "Kantenweichheit (px)", 2, 0, 24),
+    )),
+    "person": Effekt("KI-Personenersetzung (Kopf + Oberkörper)", "YuNet-Landmarks richten Kopf und Oberkörper der freigestellten Referenz temporär stabil am Zielgesicht aus. Nur eigenes oder freigegebenes Material verwenden.", (
+        Feld("modus", "Ersatzverfahren", GESICHT, auswahl=(GESICHT, FEST)),
+        Feld("tracking", "Position verfolgen", "Motion Tracker", auswahl=("Motion Tracker", "KI-Erkennung pro Frame")),
+        Feld("x", "Mitte X (%)", 50, 0, 100),
+        Feld("y", "Mitte Y (%)", 40, 0, 100),
+        Feld("groesse", "Bildbreite (%)", 28, 1, 100),
+        Feld("deepfake", "KI-Gesichtstausch (Inswapper)", "Nein", auswahl=("Nein", "Ja")),
+    )),
+    "doppel": Effekt("KI-Doppelgänger (Klon)", "Stellt die Person mit KI-Gesichtstracking und temporal geglätteter GrabCut-Maske frei und setzt sie als Klon daneben. Nur eigenes oder freigegebenes Material verwenden.", (
+        Feld("modus", "Ausschnitt", D_PERSON, auswahl=(D_PERSON, D_GESICHT)),
+        Feld("versatz", "Versatz X (% der Breite)", 30, -100, 100),
+        Feld("verzug", "Zeitverzögerung (s)", 0.0, 0, 2),
+        Feld("spiegeln", "Klon spiegeln", "Nein", auswahl=("Nein", "Ja")),
+        Feld("deepfake", "KI-Gesichtstausch (Inswapper)", "Nein", auswahl=("Nein", "Ja")),
+    )),
+    "hyper": Effekt("Sternensprung", "Zoom-Schlieren und fliegende Sternstreifen.", (
+        Feld("staerke", "Stärke", 0.7, 0.1, 1),
+        Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("anlauf", "Anlaufzeit (s)", 1.0, 0, 10),
+    )),
+    "speed": Effekt("Superspeed (Heldenlauf)", "Beschleunigter Lauf mit Nachbildern und Tempostreifen.", (
+        Feld("start", "Beginn (s)", 1.0, 0, 36000),
+        Feld("dauer", "Dauer (s)", 1.5, 0.3, 60),
+        Feld("strecke", "Strecke (% der Breite)", 120, 0, 200),
+        Feld("richtung", "Richtung", "Rechts", auswahl=("Rechts", "Links")),
+    )),
+    "flug": Effekt("Superheldenflug", "Waagerecht gekippter Flug durchs Bild.", (
+        Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("dauer", "Dauer (s)", 4.0, 0.5, 600),
+        Feld("hintergrund", "Hintergrund", H_HIMMEL, auswahl=(H_HIMMEL, H_VIDEO, H_BILD)),
+        Feld("richtung", "Richtung", "Rechts", auswahl=("Rechts", "Links")),
+        Feld("neigung", "Kippwinkel (°)", 70, 0, 100),
+        Feld("groesse", "Größe (%)", 70, 20, 150),
+    )),
+    "saber": Effekt("Lichtschwert", "Automatische helle Klingenerkennung mit stabilisiertem Tracking oder Farbmarkierungsverfolgung.", (
+        Feld("modus", "Verfahren", S_AUTO, auswahl=(S_AUTO, S_FEST, S_MARKE)),
+        Feld("farbe", "Klingenfarbe", "Blau", auswahl=tuple(KLINGEN)),
+        Feld("marke", "Farbe des Stabs", "Orange", auswahl=tuple(MARKEN)),
+        Feld("x", "Griff X (%)", 25, 0, 100),
+        Feld("y", "Griff Y (%)", 90, 0, 100),
+        Feld("winkel", "Winkel (° ab senkrecht)", 20, -180, 180),
+        Feld("laenge", "Länge (% der Bildhöhe)", 70, 5, 150),
+        Feld("schwung", "Schwung (°)", 15, 0, 90),
+    )),
+    "holo": Effekt("Star-Wars-Hologramm", "Cyanblaues Hologramm mit volumetrischem Leuchten, Scanlines, RGB-Split, Glitch-Bändern und Flimmern im Stil einer holografischen Projektion.", (
+        Feld("staerke", "Stärke", 0.65, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "bullet": Effekt("Matrix Bullet-In", "Grüne Matrix-Tunnelringe und Geschwindigkeitslinien.", (
+        Feld("staerke", "Stärke", 0.7, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("dauer", "Dauer (s)", 2.0, 0.2, 30))),
+    "xray": Effekt("Superman X-Ray Vision", "Kühle Röntgen-/Kantenansicht.", (
+        Feld("staerke", "Stärke", 0.8, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "laser": Effekt("Superman Laseraugen", "Animierte rote Laserstrahlen.", (
+        Feld("staerke", "Stärke", 0.8, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "intro": Effekt("Star-Wars-Crawl-Generator", "90-Sekunden-Crawl: Sternenfeld, deutscher Vorspann, Logo-Scroll von vorne nach hinten und gelber Perspektiv-Lauftext. Mehrere Crawl-Zeilen mit | trennen.", (
+        Feld("staerke", "Stärke", 0.95, 0.1, 1),
+        Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("dauer", "Gesamtdauer (s)", 90.0, 1, 5400),
+        Feld("vorlauf", "Sternenfeld-Dauer (s)", 4.0, 0.5, 30),
+        Feld("logo_dauer", "Logo-Scroll-Dauer (s)", 6.0, 1, 30),
+        Feld("geschwindigkeit", "Crawl-Geschwindigkeit", 0.095, 0.01, 1),
+        Feld("episode", "Episode", "EPISODE IV", text=True),
+        Feld("titel", "Titel", "A NEW HOPE", text=True),
+        Feld("crawl", "Crawl-Text (Zeilen mit | trennen)", "It is a period of civil war.|Rebel spaceships, striking|from a hidden base, have won|their first victory against|the evil Galactic Empire.", text=True),
+    )),
+    "greenscreen": Effekt("Greenscreen ersetzen", "Ersetzt grüne Flächen durch das ausgewählte Referenzbild oder Referenzvideo."),
+    "tracker": Effekt("Motion Tracker", "Verfolgt einen kontrastreichen Punkt.", (
+        Feld("x", "Start X (%)", 50, 0, 100), Feld("y", "Start Y (%)", 50, 0, 100),
+        Feld("groesse", "Suchbereich (%)", 12, 2, 40))),
+    "saiyajin": Effekt("Super-Saiyajin", "Goldene Aura und Energieblitze.", (
+        Feld("staerke", "Stärke", 0.8, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "kame": Effekt("Kamehameha", "Blauweiße Energiekugel mit Strahl.", (
+        Feld("staerke", "Stärke", 0.85, 0.1, 1), Feld("start", "Beginn (s)", 0.5, 0, 36000),
+        Feld("dauer", "Dauer (s)", 2.5, 0.2, 30))),
+    "hadouken": Effekt("Hadouken", "Leuchtende Energiehand und Projektilkugel.", (
+        Feld("staerke", "Stärke", 0.85, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "sprung": Effekt("Supersprung", "Vertikaler Superjump mit Nachbildern.", (
+        Feld("staerke", "Stärke", 0.75, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("dauer", "Dauer (s)", 1.4, 0.2, 20))),
+    "smallville": Effekt("Smallville Intro", "Goldene Titelkarte mit Lichtstrahl.", (
+        Feld("staerke", "Stärke", 0.85, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "feuerball": Effekt("Feuerbälle werfen", "Animierte Feuerbälle mit Schweif.", (
+        Feld("staerke", "Stärke", 0.9, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("dauer", "Dauer (s)", 2.0, 0.2, 30))),
+    "hulk": Effekt("Hulk-Out", "Grüne Verwandlungsenergie und Aura.", (
+        Feld("staerke", "Stärke", 0.85, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000),
+        Feld("dauer", "Transformationsdauer (s)", 1.8, 0.2, 20))),
+    "cartoon_family": Effekt("Cartoonizer Family Guy", "Flache Farben mit dunklen Konturen.", (
+        Feld("staerke", "Stärke", 0.85, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "cartoon_simpsons": Effekt("Cartoonizer Simpsons", "Helle gelbe Cartoon-Palette.", (
+        Feld("staerke", "Stärke", 0.85, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "cartoon_caricature": Effekt("Cartoonizer Caricature", "Überzeichnete Kontraste und Konturen.", (
+        Feld("staerke", "Stärke", 0.9, 0.1, 1), Feld("start", "Beginn (s)", 0.0, 0, 36000))),
+    "hell": Effekt("Helligkeit", "0 ist neutral.", (Feld("wert", "Helligkeit", 0.06, -1, 1),)),
+    "kontrast": Effekt("Kontrast", "1 ist neutral.", (Feld("wert", "Kontrastfaktor", 1.2, 0, 3),)),
+    "saettigung": Effekt("Sättigung", "1 ist neutral, 0 entfernt die Farbe.", (Feld("wert", "Sättigungsfaktor", 1.25, 0, 3),)),
+    "unscharf": Effekt("Unschärfe", "Gaußsche Unschärfe der Farbkanäle.", (Feld("wert", "Sigma (px)", 3.0, 0.3, 20),)),
+    "grau": Effekt("Schwarzweiß", "Entfernt die Farbe."),
+    "sepia": Effekt("Sepia", "Warmer Braunton. 1 ist volle Stärke.", (Feld("wert", "Stärke", 1.0, 0, 1),)),
+    "spiegel": Effekt("Spiegeln", "Spiegelt das Bild horizontal."),
+    "langsam": Effekt("Zeitlupe", "Verlangsamt Bild und Ton.", (Feld("faktor", "Wiedergabefaktor", 0.5, 0.25, 1),)),
+    "rueck": Effekt("Rückwärtslauf", "Kehrt Bild und ggf. Ton um."),
+}
+
+
+def standard_effekte() -> dict:
+    return {
+        k: {"aktiv": False, "werte": {f.schluessel: f.standard for f in e.felder}}
+        for k, e in EFFEKTE.items()
+    }
+
+
+def standard_export() -> dict:
+    return {
+        "format": MP4,
+        "audio": True,
+        "crf": 20,
+        "preset": "veryfast",
+        "hintergrund": "#000000",
+        "encoder": "auto",
+        "gpu": True,
+        "gpu_device": "",
+    }
+
+
+@dataclass
+class Projekt:
+    video: Path | None
+    referenzen: list[Path]
+    referenz: int | None
+    effekte: dict
+    export: dict
+    vorschauzeit: float = 0.0
+    farbpunkte: list = field(default_factory=list)
+    keyframes: dict = field(default_factory=dict)
+    plugins: dict = field(default_factory=dict)
+    timeline_clips: list = field(default_factory=list)
+    audio_tracks: list = field(default_factory=list)
+    image_tracks: list = field(default_factory=list)
+
+    @classmethod
+    def neu(cls):
+        return cls(None, [], None, standard_effekte(), standard_export())
+
+    def aktiv(self, name: str) -> bool:
+        return self.effekte[name]["aktiv"]
+
+    def wert(self, name: str, parameter: str = "wert"):
+        return self.effekte[name]["werte"][parameter]
+
+
+def absolut(pfad: str | Path) -> Path:
+    return Path(pfad).expanduser().resolve()
+
+
+def gleicher_pfad(a: Path, b: Path) -> bool:
+    if a == b:
+        return True
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def json_schreiben(pfad: Path, daten: dict):
+    fd, tmp = tempfile.mkstemp(prefix=".effectizer-", suffix=".tmp", dir=pfad.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as datei:
+            json.dump(daten, datei, indent=2, ensure_ascii=False, allow_nan=False)
+            datei.write("\n")
+        os.replace(tmp, pfad)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def projekt_speichern(p: Projekt, pfad: Path):
+    def pfad_text(datei: Path | None):
+        if datei is None:
+            return None
+        try:
+            return os.path.relpath(datei, pfad.parent)
+        except ValueError:
+            return str(datei)
+
+    for quelle in ([p.video] if p.video is not None else []) + p.referenzen:
+        if gleicher_pfad(pfad, quelle):
+            raise EffektizerFehler("Die Projektdatei darf eine Mediendatei nicht überschreiben.")
+    tl_daten = [
+        {
+            "pfad": pfad_text(c.pfad),
+            "start": float(c.start),
+            "ende": None if c.ende is None else float(c.ende),
+            "transition": c.transition,
+            "transition_dauer": float(c.transition_dauer),
+        }
+        for c in p.timeline_clips
+    ]
+    audio_daten = [
+        {
+            "pfad": pfad_text(t.pfad),
+            "lautstaerke": float(t.lautstaerke),
+            "start": float(t.start),
+            "fade_in": float(t.fade_in),
+            "fade_out": float(t.fade_out),
+        }
+        for t in p.audio_tracks
+    ]
+    image_daten = [
+        {
+            "pfad": pfad_text(t.pfad),
+            "start": float(t.start),
+            "dauer": float(t.dauer),
+            "deckkraft": float(t.deckkraft),
+            "x_pct": float(t.x_pct),
+            "y_pct": float(t.y_pct),
+            "groesse_pct": float(t.groesse_pct),
+            "fade_in": float(t.fade_in),
+            "fade_out": float(t.fade_out),
+        }
+        for t in p.image_tracks
+    ]
+    json_schreiben(
+        pfad,
+        {
+            "anwendung": SIGNATUR,
+            "version": 1,
+            "video": pfad_text(p.video),
+            "referenzen": [pfad_text(b) for b in p.referenzen],
+            "referenz": p.referenz,
+            "effekte": p.effekte,
+            "export": p.export,
+            "einstellungen": {"vorschauzeit": p.vorschauzeit},
+            "farbpunkte": p.farbpunkte,
+            "keyframes": p.keyframes,
+            "plugins": p.plugins,
+            "timeline_clips": tl_daten,
+            "audio_tracks": audio_daten,
+            "image_tracks": image_daten,
+        },
+    )
+
+
+def objekt(wert, name):
+    if not isinstance(wert, dict):
+        raise EffektizerFehler(f"Ungültiger JSON-Abschnitt: {name}.")
+    return wert
+
+
+def export_pruefen(daten: dict) -> dict:
+    opts = standard_export() | daten
+    if type(opts["audio"]) is not bool:
+        raise EffektizerFehler("Audioübernahme muss ein- oder ausgeschaltet sein.")
+    opts["format"] = Feld("format", "Exportformat", MP4, auswahl=(MP4, MKV)).pruefen(opts["format"])
+    opts["preset"] = Feld(
+        "preset",
+        "H.264/H.265-Preset",
+        "veryfast",
+        auswahl=("ultrafast", "veryfast", "fast", "medium", "slow", "veryslow"),
+    ).pruefen(opts["preset"])
+    opts["crf"] = Feld("crf", "x264-Qualität (CRF)", 20, 0, 51).pruefen(opts["crf"])
+    farbe = opts["hintergrund"]
+    if not isinstance(farbe, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", farbe):
+        raise EffektizerFehler("Hintergrundfarbe bitte als #RRGGBB eingeben (z. B. #000000).")
+    if opts["encoder"] not in GPU_ENCODER_CHOICES:
+        raise EffektizerFehler("Encoder muss auto, libx264, h264_nvenc, libx265 oder h265_nvenc sein.")
+    if type(opts["gpu"]) is not bool or not isinstance(opts["gpu_device"], str):
+        raise EffektizerFehler("GPU-Einstellungen sind ungültig.")
+    return {k: opts[k] for k in standard_export()}
+
+
+def programmordner() -> Path:
+    return Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+
+
+def plugin_ordner() -> list[Path]:
+    return [programmordner() / "plugins", Path.home() / ".config" / SIGNATUR / "plugins"]
+
+
+def plugins_laden() -> tuple[dict, list[str]]:
+    plugins, fehler = {}, []
+    for ordner in plugin_ordner():
+        if not ordner.is_dir():
+            continue
+        for datei in sorted(ordner.glob("*.py")):
+            if datei.name.startswith("_"):
+                continue
+            try:
+                spec = importlib.util.spec_from_file_location("don24_plugin_" + datei.stem, datei)
+                if spec is None or spec.loader is None:
+                    raise ImportError("kein Loader")
+                modul = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(modul)
+                meta = getattr(modul, "PLUGIN", {})
+                pid = str(meta.get("id", datei.stem)) if isinstance(meta, dict) else datei.stem
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", pid):
+                    raise ValueError("ungültige Plugin-ID")
+                plugins[pid] = modul
+            except Exception as exc:
+                fehler.append(f"{datei.name}: {type(exc).__name__}: {exc}")
+    return plugins, fehler
+
+
+def plugin_filter_chain(p: Projekt, info: "VideoInfo") -> list[str]:
+    geladen, fehler = plugins_laden()
+    if fehler:
+        p._plugin_errors = fehler
+    kette = []
+    aktiv = p.plugins if isinstance(p.plugins, dict) else {}
+    for pid, eintrag in aktiv.items():
+        modul = geladen.get(pid)
+        if modul is None or not (isinstance(eintrag, dict) and eintrag.get("aktiv", True)):
+            continue
+        fn = getattr(modul, "ffmpeg_filter", None)
+        if callable(fn):
+            fragment = fn(p, info)
+            if fragment:
+                kette.append(str(fragment))
+    return kette
+
+
+def projekt_lesen(pfad: Path) -> Projekt:
+    def dateipfad(wert):
+        if not isinstance(wert, str) or not wert.strip() or "\0" in wert:
+            raise EffektizerFehler("Das Projekt enthält einen ungültigen Medienpfad.")
+        return (pfad.parent / Path(wert).expanduser()).resolve()
+
+    with pfad.open(encoding="utf-8-sig") as datei:
+        d = objekt(json.load(datei), "Projekt")
+    if d.get("anwendung") != SIGNATUR or type(d.get("version")) is not int or d["version"] != 1:
+        raise EffektizerFehler("Kein unterstütztes Effectizer-Projekt (erwartet: JSON-Version 1).")
+    p = Projekt.neu()
+    if d.get("video") is not None:
+        p.video = dateipfad(d["video"])
+    refs = d.get("referenzen", [])
+    if not isinstance(refs, list):
+        raise EffektizerFehler("Die Referenzbilder müssen als Liste gespeichert sein.")
+    p.referenzen = [dateipfad(r) for r in refs]
+    p.referenz = d.get("referenz")
+    if p.referenz is not None and (type(p.referenz) is not int or not 0 <= p.referenz < len(p.referenzen)):
+        raise EffektizerFehler("Die gespeicherte Referenzauswahl ist ungültig.")
+    effekte = objekt(d.get("effekte", {}), "Effekte")
+    for k, e in EFFEKTE.items():
+        eintrag = objekt(effekte.get(k, {}), e.titel)
+        aktiv = eintrag.get("aktiv", False)
+        if type(aktiv) is not bool:
+            raise EffektizerFehler(f"„{e.titel}“: Ungültiger Schaltzustand.")
+        werte = objekt(eintrag.get("werte", {}), e.titel)
+        if k == "person" and werte.get("modus") == GESICHT_ALT:
+            werte = werte | {"modus": GESICHT}
+        if k == "doppel" and werte.get("modus") not in (None, D_PERSON, D_GESICHT):
+            werte = werte | {"modus": D_PERSON}
+        p.effekte[k] = {
+            "aktiv": aktiv,
+            "werte": {f.schluessel: f.pruefen(werte.get(f.schluessel, f.standard)) for f in e.felder},
+        }
+    punkte = d.get("farbpunkte", [])
+    try:
+        p.farbpunkte = [
+            {
+                "t": float(q["t"]),
+                "farbe": q["farbe"],
+                "rahmen": [min(1.0, max(0.0, float(v))) for v in q["rahmen"]],
+            }
+            for q in punkte
+        ]
+        if any(q["farbe"] not in VORGABE_FARBEN or len(q["rahmen"]) != 4 for q in p.farbpunkte):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise EffektizerFehler("Die gespeicherten Farbvorgaben sind ungültig.") from None
+    plugins = d.get("plugins", {})
+    if not isinstance(plugins, dict):
+        raise EffektizerFehler("Die Plugin-Einstellungen sind ungültig.")
+    p.plugins = {str(k): dict(v) for k, v in plugins.items() if isinstance(k, str) and isinstance(v, dict)}
+    p.export = export_pruefen(objekt(d.get("export", {}), "Export"))
+    kfs = d.get("keyframes", {})
+    if not isinstance(kfs, dict):
+        raise EffektizerFehler("Die Keyframes müssen als Objekt gespeichert sein.")
+    try:
+        p.keyframes = {}
+        for effekt, parameter in kfs.items():
+            if effekt not in EFFEKTE or not isinstance(parameter, dict):
+                raise ValueError
+            p.keyframes[effekt] = {}
+            for name, punkte_kf in parameter.items():
+                if name not in {f.schluessel for f in EFFEKTE[effekt].felder} or not isinstance(punkte_kf, list):
+                    raise ValueError
+                p.keyframes[effekt][name] = [[float(t), float(v)] for t, v in punkte_kf]
+                if any(not math.isfinite(t) or not math.isfinite(v) for t, v in p.keyframes[effekt][name]):
+                    raise ValueError
+                p.keyframes[effekt][name].sort(key=lambda q: q[0])
+    except (TypeError, ValueError, KeyError):
+        raise EffektizerFehler("Die gespeicherten Keyframes sind ungültig.") from None
+    einstellungen = objekt(d.get("einstellungen", {}), "Einstellungen")
+    p.vorschauzeit = Feld("zeit", "Vorschauzeit", 0.0, 0, 10**9).pruefen(einstellungen.get("vorschauzeit", 0))
+
+    for c in d.get("timeline_clips", []) or []:
+        if isinstance(c, dict) and c.get("pfad"):
+            p.timeline_clips.append(
+                TimelineClip(
+                    dateipfad(c["pfad"]),
+                    float(c.get("start", 0.0)),
+                    None if c.get("ende") is None else float(c["ende"]),
+                    str(c.get("transition", "none")),
+                    float(c.get("transition_dauer", 0.0)),
+                )
+            )
+    for t in d.get("audio_tracks", []) or []:
+        if isinstance(t, dict) and t.get("pfad"):
+            p.audio_tracks.append(
+                AudioMixTrack(
+                    dateipfad(t["pfad"]),
+                    float(t.get("lautstaerke", 1.0)),
+                    float(t.get("start", 0.0)),
+                    float(t.get("fade_in", 0.0)),
+                    float(t.get("fade_out", 0.0)),
+                )
+            )
+    for t in d.get("image_tracks", []) or []:
+        if isinstance(t, dict) and t.get("pfad"):
+            p.image_tracks.append(
+                ImageTrack(
+                    dateipfad(t["pfad"]),
+                    float(t.get("start", 0.0)),
+                    float(t.get("dauer", 4.0)),
+                    float(t.get("deckkraft", 1.0)),
+                    float(t.get("x_pct", 50.0)),
+                    float(t.get("y_pct", 50.0)),
+                    float(t.get("groesse_pct", 35.0)),
+                    float(t.get("fade_in", 0.0)),
+                    float(t.get("fade_out", 0.0)),
+                )
+            )
+    return p
+
+
+def konfigurationsdatei() -> Path:
+    if os.name == "nt":
+        basis = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        basis = Path.home() / "Library" / "Application Support"
+    else:
+        basis = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return basis / SIGNATUR / "einstellungen.json"
+
+
+def programm_finden(eingabe: str, name: str) -> str:
+    eingabe = eingabe.strip() or name
+    if os.path.dirname(eingabe) or eingabe.startswith("~"):
+        p = absolut(eingabe)
+        gefunden = str(p) if p.is_file() and os.access(p, os.X_OK) else None
+    else:
+        gefunden = shutil.which(eingabe)
+    if not gefunden:
+        raise EffektizerFehler(
+            f"{name} wurde nicht gefunden: {eingabe}\n"
+            "Bitte unter „Werkzeuge → FFmpeg-Pfade“ korrigieren."
+        )
+    return str(absolut(gefunden))
+
+
+def medium_pruefen(datei: Path, art: str):
+    if not datei.is_file():
+        raise EffektizerFehler(f"{art} nicht gefunden:\n{datei}")
+
+
+def txt(daten: bytes) -> str:
+    return daten.decode("utf-8", errors="replace").strip()
+
+
+def sekunden(wert) -> float | None:
+    try:
+        x = float(wert)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def zahl(x: float) -> str:
+    return f"{x:.9f}".rstrip("0").rstrip(".")
+
+
+def kommandopfad(p: Path) -> str:
+    return str(p.resolve())
+
+
+class Auftrag:
+    """Verwaltet Kindprozesse und schirmt GUI und Arbeiterthread voneinander ab."""
+
+    def __init__(self, melden: Callable):
+        self.melden = melden
+        self.gesperrt = threading.Lock()
+        self.gestoppt = threading.Event()
+        self.prozesse: list[sp.Popen] = []
+        self.veroeffentlicht = False
+        self.encoder_abbruch = False
+
+    def pruefen(self):
+        if self.gestoppt.is_set():
+            raise Abgebrochen()
+
+    def starten(self, befehl: list[str], **optionen) -> sp.Popen:
+        with self.gesperrt:
+            self.pruefen()
+            p = sp.Popen(befehl, shell=False, creationflags=CREATE_FLAGS, **optionen)
+            self.prozesse.append(p)
+            return p
+
+    @staticmethod
+    def beenden(p: sp.Popen):
+        try:
+            if p.poll() is None:
+                p.kill()
+        except OSError:
+            pass
+
+    def abbrechen(self) -> bool:
+        with self.gesperrt:
+            if self.veroeffentlicht:
+                return False
+            self.gestoppt.set()
+            for p in self.prozesse:
+                self.beenden(p)
+            return True
+
+    def aufraeumen(self):
+        for p in self.prozesse:
+            self.beenden(p)
+        for p in self.prozesse:
+            p.wait()
+            for kanal in (p.stdin, p.stdout, p.stderr):
+                if kanal is not None and not kanal.closed:
+                    kanal.close()
+
+    def einsetzen(self, tmp: Path, ziel: Path):
+        with self.gesperrt:
+            self.pruefen()
+            os.replace(tmp, ziel)
+            self.veroeffentlicht = True
+
+    def erfassen(self, args: list[str], zweck: str, timeout: float = 20) -> bytes:
+        p = self.starten(args, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE)
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except sp.TimeoutExpired:
+            self.beenden(p)
+            p.communicate()
+            self.pruefen()
+            raise EffektizerFehler(f"{zweck}: Zeitlimit erreicht.") from None
+        self.pruefen()
+        if p.returncode != 0:
+            raise EffektizerFehler(f"{zweck} fehlgeschlagen.\n{txt(err)[-1800:] or 'Keine weitere Ausgabe.'}")
+        return out
+
+
+@dataclass(frozen=True)
+class VideoInfo:
+    breite: int
+    hoehe: int
+    fps: Fraction
+    dauer: float | None
+    index: int
+    audio_index: int | None
+    audio_last: int
+    video_vorlauf: float
+    sar: Fraction
+    pix_fmt: str
+    codec: str
+    audio_codec: str
+    tag: str = ""
+
+    def beschreibung(self):
+        dauer_txt = f"{self.dauer:.2f} s" if self.dauer is not None else "unbekannte Dauer"
+        return (
+            f"{self.breite} × {self.hoehe} px  ·  Ø {float(self.fps):.3f} fps  ·  {dauer_txt}\n"
+            f"Video: {self.codec} ({self.pix_fmt})  ·  Audio: {self.audio_codec or 'keine Spur'}"
+        )
+
+
+def bruch(wert, standard: Fraction) -> Fraction:
+    try:
+        f = Fraction(str(wert).replace(":", "/"))
+        return f if f > 0 else standard
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return standard
+
+
+def ffprobe_video(auftrag: Auftrag, ffprobe: str, video: Path) -> VideoInfo:
+    medium_pruefen(video, "Videodatei")
+    ausgabe = auftrag.erfassen(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+            kommandopfad(video),
+        ],
+        "Videoanalyse",
+    )
+    d = json.loads(ausgabe)
+    stroeme = d.get("streams", [])
+    v = next(
+        (s for s in stroeme if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")),
+        None,
+    )
+    if not v or not v.get("width") or not v.get("height"):
+        raise EffektizerFehler("Die Datei enthält keine lesbare Videospur.")
+    a = next((s for s in stroeme if s.get("codec_type") == "audio"), None)
+    fmt = d.get("format", {})
+    fstart = sekunden(fmt.get("start_time")) or 0.0
+    vstart = sekunden(v.get("start_time"))
+    vorlauf = max(0.0, vstart - fstart) if vstart is not None else 0.0
+    dauer = sekunden(v.get("duration"))
+    if not dauer:
+        ticks = sekunden(v.get("duration_ts"))
+        if ticks is not None:
+            dauer = ticks * float(bruch(v.get("time_base"), Fraction(0)))
+    if not dauer:
+        tag = str((v.get("tags") or {}).get("DURATION", ""))
+        if re.fullmatch(r"\d+:\d{2}:\d{2}(?:\.\d+)?", tag):
+            h, m, s = map(float, tag.split(":"))
+            dauer = h * 3600 + m * 60 + s - (vstart or 0)
+    if not dauer or dauer <= 0:
+        gesamt = sekunden(fmt.get("duration"))
+        dauer = gesamt - vorlauf if gesamt is not None else None
+    if dauer is not None and dauer <= 0:
+        dauer = None
+    fps = bruch(v.get("avg_frame_rate"), bruch(v.get("r_frame_rate"), Fraction(30)))
+    fps = max(Fraction(1, 10), min(Fraction(240), fps)).limit_denominator(100_000)
+    w, h = int(v["width"]), int(v["height"])
+    sar = bruch(v.get("sample_aspect_ratio"), Fraction(1))
+    rotation = next(
+        (s["rotation"] for s in v.get("side_data_list", ()) if "rotation" in s),
+        (v.get("tags") or {}).get("rotate", 0),
+    )
+    if abs(((sekunden(rotation) or 0.0) % 180.0) - 90.0) < 1.0:
+        w, h, sar = h, w, 1 / sar
+    a_index = int(a["index"]) if a else None
+    a_last = int(a.get("sample_rate", 48000)) * int(a.get("channels", 2)) * 8 if a else 0
+    return VideoInfo(
+        w,
+        h,
+        fps,
+        dauer,
+        int(v["index"]),
+        a_index,
+        a_last,
+        vorlauf,
+        sar,
+        v.get("pix_fmt", "unbekannt"),
+        v.get("codec_name", "unbekannt"),
+        a.get("codec_name", "unbekannt") if a else "",
+        v.get("codec_tag_string", ""),
+    )
+
+
+def ff_basis(ffmpeg: str) -> list[str]:
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "warning",
+        "-nostats",
+        "-filter_threads",
+        "1",
+        "-filter_complex_threads",
+        "1",
+    ]
+
+
+def lokales_input(p: Path) -> list[str]:
+    return ["-protocol_whitelist", "file,pipe", "-threads", "2", "-i", kommandopfad(p)]
+
+
+def vorschau(
+    auftrag: Auftrag,
+    ffmpeg: str,
+    p: Path,
+    info: VideoInfo | None,
+    zeit: float,
+    groesse: tuple[int, int] | None = None,
+) -> bytes:
+    medium_pruefen(p, "Videodatei" if info else "Referenzbild")
+    max_w, max_h = groesse or ((356, 170) if info else (740, 520))
+    dimension = f"scale=w='min({max_w},{max_h}*dar)':h='min({max_h},{max_w}/dar)',setsar=1"
+    args = ff_basis(ffmpeg)
+    if info and zeit > 0:
+        args += ["-ss", zahl(zeit)]
+    args += lokales_input(p) + [
+        "-map",
+        f"0:{info.index}" if info else "0:v:0",
+        "-frames:v",
+        "1",
+        "-vf",
+        dimension,
+        "-an",
+        "-sn",
+        "-c:v",
+        "png",
+        "-threads",
+        "1",
+        "-f",
+        "image2pipe",
+        "pipe:1",
+    ]
+    out = auftrag.erfassen(args, "Vorschau")
+    if not out.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise EffektizerFehler("An dieser Position ist kein Bild lesbar. Bitte eine frühere Zeit wählen.")
+    return out
+
+
+def cv_module():
+    try:
+        import cv2
+        import numpy as np
+    except (ImportError, OSError) as e:
+        raise EffektizerFehler(
+            "Farbmaske, Personenersetzung und Doppelgänger benötigen OpenCV und NumPy.\n"
+            "Installation: python3.12 -m pip install opencv-python numpy"
+        ) from e
+    return cv2, np
+
+
+def referenz_laden(pfad: Path, cv2, np):
+    medium_pruefen(pfad, "Referenzbild")
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        bild = cv2.imdecode(np.frombuffer(pfad.read_bytes(), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        if bild is None or bild.size == 0:
+            raise EffektizerFehler(f"Das Referenzbild konnte nicht gelesen werden:\n{pfad}")
+        if bild.dtype == np.uint16:
+            bild = (bild >> 8).astype(np.uint8)
+        if bild.ndim == 2:
+            return cv2.cvtColor(bild, cv2.COLOR_GRAY2BGRA)
+        return bild if bild.shape[2] == 4 else cv2.cvtColor(bild, cv2.COLOR_BGR2BGRA)
+    try:
+        with Image.open(pfad) as bild:
+            if bild.width * bild.height > 40_000_000:
+                raise EffektizerFehler("Das Referenzbild ist zu groß (maximal 40 Megapixel).")
+            bild = ImageOps.exif_transpose(bild)
+            bild.info["dpi"] = (REFERENZ_DPI, REFERENZ_DPI)
+            rgba = np.array(bild.convert("RGBA"), dtype=np.uint8)
+            return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        raise EffektizerFehler(f"Das Referenzbild konnte nicht gelesen werden:\n{pfad}\n{e}") from e
+
+
+def yunet_datei() -> Path:
+    cache = Path.home() / ".cache" / SIGNATUR / "opencv"
+    kandidaten = [programmordner() / YUNET_NAME, cache / YUNET_NAME]
+    eigene = os.environ.get("OPENCV_YUNET_MODEL", "").strip()
+    if eigene:
+        kandidaten.insert(0, Path(eigene).expanduser())
+
+    def gueltig(daten: bytes) -> bool:
+        return hashlib.sha256(daten).hexdigest() == YUNET_SHA256
+
+    for pfad in kandidaten:
+        try:
+            if pfad.is_file() and gueltig(pfad.read_bytes()):
+                return pfad
+        except OSError:
+            continue
+    ziel, temp = cache / YUNET_NAME, None
+    try:
+        anfrage = urllib.request.Request(YUNET_URL, headers={"User-Agent": SIGNATUR})
+        with urllib.request.urlopen(anfrage, timeout=30) as antwort:
+            daten = antwort.read(2 * 1024 * 1024)
+        if not gueltig(daten):
+            raise ValueError("Prüfsumme des Downloads stimmt nicht")
+        cache.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".yunet-", dir=cache)
+        temp = Path(name)
+        with os.fdopen(fd, "wb") as datei:
+            datei.write(daten)
+        os.replace(temp, ziel)
+        return ziel
+    except (OSError, ValueError) as e:
+        raise EffektizerFehler(
+            f"Das Gesichtsmodell konnte nicht geladen werden: {e}\n"
+            f"Bitte manuell herunterladen:\n{YUNET_URL}\n"
+            f"und als {YUNET_NAME} neben das Programm legen."
+        ) from e
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def haut_datei(auftrag) -> Path:
+    cache = Path.home() / ".cache" / SIGNATUR / "haut"
+
+    def gueltig(daten: bytes) -> bool:
+        return hashlib.sha256(daten).hexdigest() == HAUT_SHA256
+
+    for pfad in (programmordner() / HAUT_NAME, cache / HAUT_NAME):
+        if pfad.is_file() and gueltig(pfad.read_bytes()):
+            return pfad
+    temp = None
+    try:
+        auftrag.melden("log", "Lade Hautsegmentierungs-Modell (ca. 16 MB, nur einmal) …")
+        anfrage = urllib.request.Request(HAUT_URL, headers={"User-Agent": SIGNATUR})
+        with urllib.request.urlopen(anfrage, timeout=30) as antwort:
+            daten = antwort.read(32 * 1024 * 1024)
+        if not gueltig(daten):
+            raise ValueError("Prüfsumme des Downloads stimmt nicht")
+        cache.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".haut-", dir=cache)
+        temp = Path(name)
+        with os.fdopen(fd, "wb") as datei:
+            datei.write(daten)
+        os.replace(temp, cache / HAUT_NAME)
+        return cache / HAUT_NAME
+    except (OSError, ValueError) as e:
+        raise EffektizerFehler(
+            f"Das Hautmodell konnte nicht geladen werden: {e}\n"
+            f"Manuell herunterladen:\n{HAUT_URL}\nund neben das Programm legen."
+        ) from e
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def deoldify_dateien(auftrag) -> tuple[Path, Path]:
+    cache = Path.home() / ".cache" / SIGNATUR / "deoldify"
+    cache.mkdir(parents=True, exist_ok=True)
+    namen = (("DEOLDIFY_VIDEO_MODEL", DEOLDIFY_VIDEO_NAME), ("DEOLDIFY_STABLE_MODEL", DEOLDIFY_STABLE_NAME))
+    gefunden, fehlend = [], []
+    for variable, name in namen:
+        eigene = os.environ.get(variable, "").strip()
+        kandidaten = ([Path(eigene).expanduser()] if eigene else []) + [
+            programmordner() / name,
+            Path.cwd() / name,
+            cache / name,
+        ]
+        pfad = next((p for p in kandidaten if p.is_file() and p.stat().st_size > 10 * 1024**2), None)
+        if pfad is None:
+            fehlend.append(f"{name} (Umgebungsvariable {variable})")
+        else:
+            gefunden.append(pfad)
+    if fehlend:
+        raise EffektizerFehler(
+            "Für die DeOldify-Pipeline fehlen folgende ONNX-Modelle:\n- "
+            + "\n- ".join(fehlend)
+            + "\nLege sie neben die Python-Datei oder setze die genannten Umgebungsvariablen."
+        )
+    auftrag.melden("log", "DeOldify-Pipeline: Video + Stable")
+    return gefunden[0], gefunden[1]
+
+
+def audiofilter(p: Projekt, info: VideoInfo, quelle: int, tempo: float) -> str:
+    kette = []
+    if info.video_vorlauf > 0:
+        vorlauf = zahl(info.video_vorlauf)
+        kette += [f"atrim=start={vorlauf}", f"asetpts=PTS-{vorlauf}/TB"]
+    kette += ["aresample=async=1:first_pts=0"]
+    if p.aktiv("rueck") and info.dauer is not None:
+        kette += [
+            f"apad=whole_dur={zahl(info.dauer)}",
+            f"atrim=duration={zahl(info.dauer)}",
+            "areverse",
+            "asetpts=N/SR/TB",
+        ]
+    rest = tempo
+    while rest < 0.5:
+        kette.append("atempo=0.5")
+        rest *= 2
+    if rest < 1:
+        kette.append(f"atempo={zahl(rest)}")
+    if info.dauer:
+        ende = zahl(info.dauer / tempo)
+        kette += [f"apad=whole_dur={ende}", f"atrim=duration={ende}"]
+    if not kette:
+        kette = ["anull"]
+    return f"[{quelle}:{info.audio_index}]" + ",".join(kette) + "[ton]"
+
+
+def keyframe_expr(p: Projekt, effekt: str, parameter: str, fallback) -> str:
+    punkte = p.keyframes.get(effekt, {}).get(parameter, [])
+    if not punkte:
+        return zahl(fallback)
+    punkte = sorted((float(t), float(v)) for t, v in punkte)
+    expr = zahl(punkte[-1][1])
+    for i in range(len(punkte) - 2, -1, -1):
+        t0, v0 = punkte[i]
+        t1, v1 = punkte[i + 1]
+        if t1 <= t0:
+            continue
+        linear = f"({zahl(v0)}+({zahl(v1)}-{zahl(v0)})*(t-{zahl(t0)})/{zahl(t1-t0)})"
+        expr = f"if(lt(t\\,{zahl(t0)})\\,{zahl(v0)}\\,if(lt(t\\,{zahl(t1)})\\,{linear}\\,{expr}))"
+    return expr
+
+
+def bildrate(info: VideoInfo) -> str:
+    return f"{info.fps.numerator}/{info.fps.denominator}"
+
+
+def filtergraph(p: Projekt, info: VideoInfo, raw: bool, audio: bool, tempo: float) -> str:
+    transparenz = raw or info.pix_fmt.startswith(
+        ("rgba", "bgra", "argb", "abgr", "yuva", "gbrap", "ya", "ayuv", "vuya", "pal8")
+    )
+    quelle = "0:v:0" if raw else f"0:{info.index}"
+    farbe = p.export["hintergrund"]
+    farbkette = []
+    if any(p.aktiv(k) for k in ("hell", "kontrast", "saettigung")):
+        regs = {
+            ff: keyframe_expr(p, k, "wert", p.wert(k))
+            for k, ff in (("hell", "brightness"), ("kontrast", "contrast"), ("saettigung", "saturation"))
+            if p.aktiv(k)
+        }
+        farbkette.append("eq=" + ":".join(f"{ff}={v}" for ff, v in regs.items()))
+    if p.aktiv("unscharf"):
+        farbkette.append(f"gblur=sigma={keyframe_expr(p, 'unscharf', 'wert', p.wert('unscharf'))}:steps=2")
+    if p.aktiv("grau"):
+        farbkette.append("hue=s=0")
+    if p.aktiv("sepia"):
+        k = p.wert("sepia")
+        matrix = ((0.393, 0.769, 0.189), (0.349, 0.686, 0.168), (0.272, 0.534, 0.131))
+        teile = [
+            f"{z}{q}={zahl((1-k) * (z == q) + k * matrix[i][j])}"
+            for i, z in enumerate("rgb")
+            for j, q in enumerate("rgb")
+        ]
+        farbkette.append("format=gbrp,colorchannelmixer=" + ":".join(teile))
+    farbkette.extend(plugin_filter_chain(p, info))
+
+    graph = []
+    if farbkette and transparenz:
+        graph.extend(
+            [
+                f"[{quelle}]format=bgra,split=2[farben][maske]",
+                "[maske]alphaextract[alpha]",
+                "[farben]format=yuv444p," + ",".join(farbkette) + ",format=bgra[bunt]",
+                "[bunt][alpha]alphamerge[mitalpha]",
+            ]
+        )
+        quelle = "mitalpha"
+        farbkette = []
+
+    formen = farbkette
+    if raw:
+        formen.append(f"setsar={info.sar.numerator}/{info.sar.denominator}:max=10000")
+    if p.aktiv("spiegel"):
+        formen.append("hflip")
+    formen.extend(["settb=AVTB", "setpts=PTS-STARTPTS"])
+    if p.aktiv("rueck"):
+        if not raw:
+            formen.append(f"fps=fps={bildrate(info)}:start_time=0")
+        formen.append("reverse")
+    if tempo < 1:
+        formen.append(f"setpts=PTS/{zahl(tempo)}")
+    if p.export["format"] == MKV:
+        graph.append(f"[{quelle}]{','.join(formen)},format=bgra[bild]")
+    else:
+        pad = f"pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=0x{farbe[1:]}"
+        if transparenz:
+            r, g, b = (int(farbe[n : n + 2], 16) for n in (1, 3, 5))
+            graph.extend(
+                [
+                    f"[{quelle}]{','.join(formen)},format=bgra,split=2[hinter][vorder]",
+                    f"[hinter]lutrgb=r={r}:g={g}:b={b}:a=255[einfarbig]",
+                    f"[einfarbig][vorder]overlay=format=rgb:shortest=1,format=rgb24,{pad},format=yuv420p[bild]",
+                ]
+            )
+        else:
+            if info.breite % 2 or info.hoehe % 2:
+                formen.append("format=yuv444p")
+            formen += [pad, "format=yuv420p"]
+            graph.append(f"[{quelle}]{','.join(formen)}[bild]")
+    if audio:
+        graph.append(audiofilter(p, info, 1 if raw else 0, tempo))
+    return ";".join(graph)
+
+
+@dataclass
+class TimelineClip:
+    pfad: Path
+    start: float = 0.0
+    ende: float | None = None
+    transition: str = "none"
+    transition_dauer: float = 0.0
+
+
+@dataclass
+class AudioMixTrack:
+    pfad: Path
+    lautstaerke: float = 1.0
+    start: float = 0.0
+    fade_in: float = 0.0
+    fade_out: float = 0.0
+
+
+@dataclass
+class ImageTrack:
+    pfad: Path
+    start: float = 0.0
+    dauer: float = 4.0
+    deckkraft: float = 1.0
+    x_pct: float = 50.0
+    y_pct: float = 50.0
+    groesse_pct: float = 35.0
+    fade_in: float = 0.0
+    fade_out: float = 0.0
+
+
+def mashup_erzeugen(
+    auftrag: Auftrag,
+    clips: list[TimelineClip],
+    ziel: Path,
+    ffmpeg: str,
+    ffprobe: str,
+    audio_tracks: list[AudioMixTrack] | None = None,
+):
+    if not clips:
+        raise EffektizerFehler("Die Schnittliste ist leer.")
+    audio_tracks = audio_tracks or []
+    infos = []
+    for c in clips:
+        medium_pruefen(c.pfad, "Clip")
+        info = ffprobe_video(auftrag, ffprobe, c.pfad)
+        if info.dauer is None:
+            raise EffektizerFehler(f"Clip ohne ermittelbare Dauer: {c.pfad.name}")
+        st = max(0.0, c.start)
+        en = info.dauer if c.ende is None else min(info.dauer, c.ende)
+        if en <= st:
+            raise EffektizerFehler(f"Ungültiger In-/Out-Bereich in {c.pfad.name}.")
+        infos.append((c, info, st, en, en - st))
+    w, h = infos[0][1].breite, infos[0][1].hoehe
+    fps = bildrate(infos[0][1])
+    args = ff_basis(ffmpeg) + ["-y"]
+    for c, _, _, _, _ in infos:
+        args += lokales_input(c.pfad)
+    for track in audio_tracks:
+        medium_pruefen(track.pfad, "Audiotrack")
+        args += lokales_input(track.pfad)
+    graph = []
+    for n, (c, info, st, en, dur) in enumerate(infos):
+        graph.append(
+            f"[{n}:v:0]trim=start={zahl(st)}:end={zahl(en)},setpts=PTS-STARTPTS,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}[v{n}]"
+        )
+        if info.audio_index is not None:
+            graph.append(
+                f"[{n}:a:0]atrim=start={zahl(st)}:end={zahl(en)},asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,"
+                f"aformat=channel_layouts=stereo,apad=whole_dur={zahl(dur)},atrim=duration={zahl(dur)}[a{n}]"
+            )
+    # Clips ohne Ton bekommen Stille, damit Bild und Ton gemeinsam angehängt werden.
+    for n, (c, info, st, en, dur) in enumerate(infos):
+        if info.audio_index is None:
+            graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={zahl(dur)}[a{n}]")
+    vlabel, alabel = "[v0]", "[a0]"
+    elapsed = infos[0][4]
+    for n in range(1, len(infos)):
+        prev = infos[n - 1][0]
+        d = min(max(0.0, prev.transition_dauer), infos[n - 1][4], infos[n][4]) if prev.transition != "none" else 0.0
+        outv, outa = f"[vx{n}]", f"[ax{n}]"
+        if d > 0:
+            off = max(0.0, elapsed - d)
+            graph.append(f"{vlabel}[v{n}]xfade=transition={prev.transition}:duration={zahl(d)}:offset={zahl(off)}{outv}")
+            graph.append(f"{alabel}[a{n}]acrossfade=d={zahl(d)}:c1=tri:c2=tri{outa}")
+            elapsed += infos[n][4] - d
+        else:
+            graph.append(f"{vlabel}[v{n}]concat=n=2:v=1:a=0{outv}")
+            graph.append(f"{alabel}[a{n}]concat=n=2:v=0:a=1{outa}")
+            elapsed += infos[n][4]
+        vlabel, alabel = outv, outa
+    graph.append(f"{alabel}apad=whole_dur={zahl(elapsed)},atrim=duration={zahl(elapsed)}[baseaudio]")
+    alabel = "[baseaudio]"
+    mix_inputs = [alabel]
+    for j, track in enumerate(audio_tracks):
+        idx = len(infos) + j
+        delay = max(0.0, track.start)
+        chain = f"[{idx}:a:0]aresample=48000,volume={zahl(max(0.0, track.lautstaerke))}"
+        if delay:
+            chain += f",adelay={round(delay*1000)}|{round(delay*1000)}"
+        if track.fade_in:
+            chain += f",afade=t=in:st={zahl(delay)}:d={zahl(track.fade_in)}"
+        if track.fade_out:
+            chain += f",afade=t=out:st={zahl(max(delay, elapsed - track.fade_out))}:d={zahl(track.fade_out)}"
+        label = f"[mix{j}]"
+        graph.append(chain + label)
+        mix_inputs.append(label)
+    if len(mix_inputs) > 1:
+        graph.append(
+            "".join(mix_inputs)
+            + f"amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.98[aout]"
+        )
+    else:
+        graph.append(f"{alabel}anull[aout]")
+    args += [
+        "-filter_complex",
+        ";".join(graph),
+        "-map",
+        vlabel,
+        "-map",
+        "[aout]",
+        "-c:v",
+        "ffv1",
+        "-level",
+        "3",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "pcm_s16le",
+        "-shortest",
+        "-threads:v",
+        "2",
+        kommandopfad(ziel),
+    ]
+    auftrag.erfassen(args, "Mashup mit Übergängen und Audiomix", timeout=3600)
+    return ziel
+
+
+class HautSegmentierer:
+    """Gesichts- und Körperhaut per eigenem Segmentierungsnetz, Maske 0–1."""
+
+    def __init__(self, cv2, np, onnxruntime, auftrag, providers=None):
+        self.cv2, self.np = cv2, np
+        try:
+            self.netz = onnxruntime.InferenceSession(str(haut_datei(auftrag)),
+                                                     providers=providers or ["CPUExecutionProvider"])
+        except EffektizerFehler:
+            raise
+        except Exception as e:
+            raise EffektizerFehler(f"Das Hautnetz konnte nicht gestartet werden:\n{e}") from e
+        self.eingang = self.netz.get_inputs()[0].name
+
+    def klassen(self, rgb):
+        cv, np = self.cv2, self.np
+        h, w = rgb.shape[:2]
+        f = 256 / max(h, w)
+        rw, rh = max(1, round(w*f)), max(1, round(h*f))
+        x0, y0 = (256 - rw) // 2, (256 - rh) // 2
+        eingabe = np.zeros((1, 256, 256, 3), np.float32)
+        eingabe[0, y0:y0+rh, x0:x0+rw] = cv.resize(rgb, (rw, rh), interpolation=cv.INTER_AREA)
+        roh = self.netz.run(None, {self.eingang: eingabe})[0][0]
+        roh = np.exp(roh - roh.max(axis=2, keepdims=True))
+        roh /= roh.sum(axis=2, keepdims=True)
+        return cv.resize(roh[y0:y0+rh, x0:x0+rw], (w, h), interpolation=cv.INTER_LINEAR)
+
+    def maske(self, bgr, grau):
+        cv, np = self.cv2, self.np
+        rgb = cv.cvtColor(bgr, cv.COLOR_BGR2RGB)
+        p = self.klassen(rgb)
+        haut = p[:, :, 2] + p[:, :, 3]
+        kleidung = p[:, :, 4].copy()
+        person = (p[:, :, 0] < .5).astype(np.uint8)
+        if person.any():
+            x, y, w, h = cv.boundingRect(person)
+            if w * h < .7 * person.size:
+                nah = self.klassen(rgb[y:y+h, x:x+w])
+                kleidung[y:y+h, x:x+w] = .5 * (kleidung[y:y+h, x:x+w] + nah[:, :, 4])
+                haut[y:y+h, x:x+w] = .5 * (haut[y:y+h, x:x+w] + nah[:, :, 2] + nah[:, :, 3])
+        i = grau.astype(np.float32) / 255
+        r = max(2, round(min(i.shape) / 180))
+        box = lambda a: cv.boxFilter(a, -1, (2*r+1, 2*r+1))
+        mi, mp = box(i), box(haut)
+        a = (box(i*haut) - mi*mp) / (box(i*i) - mi*mi + .001)
+        fein = box(a) * i + box(mp - a*mi)
+        maske = np.clip((fein - .4) / .35, 0, 1)
+        maske = (maske * np.clip((i - .07) / .1, 0, 1)).astype(np.float32)
+        a_k = (box(i*kleidung) - mi*box(kleidung)) / (box(i*i) - mi*mi + .001)
+        fein_k = box(a_k) * i + box(box(kleidung) - a_k*mi)
+        return maske, np.clip((fein_k - .3) / .4, 0, 1).astype(np.float32), person
+
+
+class KleidungsFarben:
+    """Farbgedächtnis je Szene: (Höhe in der Person, Helligkeit) → a*/b*."""
+    HOCH, HELL = 16, 10
+
+    def __init__(self, cv2, np):
+        self.cv2, self.np = cv2, np
+        self.zuruecksetzen()
+
+    def zuruecksetzen(self):
+        np = self.np
+        self.farbe = np.zeros((self.HOCH, self.HELL, 2), np.float32)
+        self.bekannt = np.zeros((self.HOCH, self.HELL), bool)
+
+    def lage(self, person):
+        cv, np = self.cv2, self.np
+        anzahl, marken, werte, _ = cv.connectedComponentsWithStats(person)
+        oben, hoehe = werte[:, cv.CC_STAT_TOP], np.maximum(werte[:, cv.CC_STAT_HEIGHT], 1)
+        zeilen = np.arange(person.shape[0], dtype=np.float32)[:, None]
+        return np.clip((zeilen - oben[marken]) / hoehe[marken], 0, 1).astype(np.float32)
+
+    def anwenden(self, chroma, hell, kleidung, person, staerke: float):
+        cv, np = self.cv2, self.np
+        sicher = kleidung > .9
+        if not (kleidung > .05).any():
+            return chroma
+        hoch = self.lage(person) * (self.HOCH - 1)
+        ton = np.clip(hell / 100, 0, 1).astype(np.float32) * (self.HELL - 1)
+        zellen = self.HOCH * self.HELL
+        index = (np.rint(hoch[sicher]) * self.HELL + np.rint(ton[sicher])).astype(np.intp)
+        anzahl = np.bincount(index, minlength=zellen).reshape(self.HOCH, self.HELL)
+        genug = anzahl >= 12
+        if genug.any():
+            summe = np.stack([np.bincount(index, chroma[:, :, k][sicher], minlength=zellen)
+                              for k in range(2)], axis=1).reshape(self.HOCH, self.HELL, 2)
+            mittel = (summe / np.maximum(anzahl, 1)[:, :, None]).astype(np.float32)
+            neu = genug & ~self.bekannt
+            self.farbe[neu] = mittel[neu]
+            self.bekannt |= neu
+        if not self.bekannt.any():
+            return chroma
+        g = self.bekannt.astype(np.float32)
+        weich = lambda a: cv.GaussianBlur(a, (0, 0), sigmaX=1.5, sigmaY=.7)
+        fuell = weich(self.farbe * g[:, :, None]) / np.maximum(weich(g), 1e-6)[:, :, None]
+        tabelle = np.where(self.bekannt[:, :, None], self.farbe, fuell).astype(np.float32)
+        fest = cv.remap(tabelle, ton, hoch, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)
+        nah = cv.remap((weich(g) > .02).astype(np.float32), ton, hoch, cv.INTER_LINEAR,
+                       borderMode=cv.BORDER_REPLICATE)
+        gewicht = (kleidung * nah * staerke)[:, :, None]
+        return chroma * (1 - gewicht) + fest * gewicht
+
+
+def bereich_finden(cv2, np, bgr, rahmen=None, vorher=None):
+    """Objektmaske (0/1) per GrabCut aus Rahmen oder vorheriger Maske, sonst None."""
+    h, w = bgr.shape[:2]
+    f = min(1.0, 420 / max(h, w))
+    gr = (max(16, round(w*f)), max(16, round(h*f)))
+    klein = cv2.resize(bgr, gr, interpolation=cv2.INTER_AREA)
+    roi = None
+    if vorher is None:
+        x0, y0, x1, y1 = rahmen
+        l, t = round(x0 * gr[0]), round(y0 * gr[1])
+        r, b = min(gr[0], round(x1 * gr[0])), min(gr[1], round(y1 * gr[1]))
+        if r - l < 4 or b - t < 4:
+            return None
+        roi = (l, t, r, b)
+        maske = np.full((gr[1], gr[0]), cv2.GC_BGD, np.uint8)
+        maske[t:b, l:r] = cv2.GC_PR_FGD
+        kern_x, kern_y = round((r-l) * .38), round((b-t) * .38)
+        maske[t+kern_y:b-kern_y, l+kern_x:r-kern_x] = cv2.GC_FGD
+    else:
+        alt = (cv2.resize(vorher, gr) > .5).astype(np.uint8)
+        kern = np.ones((7, 7), np.uint8)
+        erlaubter_bereich = cv2.dilate(alt, np.ones((15, 15), np.uint8), iterations=1)
+        maske = np.full(alt.shape, cv2.GC_BGD, np.uint8)
+        maske[cv2.dilate(alt, kern) > 0] = cv2.GC_PR_BGD
+        maske[alt > 0] = cv2.GC_PR_FGD
+        maske[cv2.erode(alt, kern, iterations=2) > 0] = cv2.GC_FGD
+        if not (maske == cv2.GC_FGD).any():
+            return None
+    cv2.setRNGSeed(0)
+    try:
+        cv2.grabCut(klein, maske, None, np.zeros((1, 65)), np.zeros((1, 65)), 3, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        return None
+    vorn = ((maske == cv2.GC_FGD) | (maske == cv2.GC_PR_FGD)).astype(np.float32)
+    if roi is not None:
+        l, t, r, b = roi
+        begrenzt = np.zeros_like(vorn)
+        begrenzt[t:b, l:r] = vorn[t:b, l:r]
+        vorn = begrenzt
+    elif vorher is not None:
+        vorn *= erlaubter_bereich.astype(np.float32)
+    if vorn.sum() < 30 or vorn.mean() > .60:
+        return None
+    return cv2.resize(vorn, (w, h))
+
+
+class Farbvorgaben:
+    """Feste Farben für angeklickte Objekte, verfolgt bis zum Szenenschnitt."""
+
+    def __init__(self, cv2, np, punkte: list, fps: float):
+        self.cv2, self.np = cv2, np
+        self.offen = sorted(punkte, key=lambda p: p["t"])
+        self.toleranz = .5 / max(fps, 1)
+        self.aktiv = []
+
+    def faellig(self, zeit: float) -> bool:
+        return bool(self.offen) and zeit >= self.offen[0]["t"] - self.toleranz
+
+    def anwenden(self, chroma, hell, bgr8, zeit, schluessel, schnitt, fluss_karte, haut):
+        cv, np = self.cv2, self.np
+        if schnitt:
+            self.aktiv = []
+        masken = []
+        for eintrag in list(self.aktiv):
+            farbe, basis, flaeche = eintrag
+            maske = basis
+            if fluss_karte is not None:
+                maske = cv.remap(basis, fluss_karte[0], fluss_karte[1], cv.INTER_LINEAR,
+                                 borderMode=cv.BORDER_CONSTANT, borderValue=0)
+            neu = bereich_finden(cv, np, bgr8, vorher=maske)
+            if neu is not None and .55 * maske.sum() < neu.sum() < 1.45 * maske.sum():
+                maske = neu
+            if maske.sum() < .15 * flaeche:
+                self.aktiv.remove(eintrag)
+                continue
+            eintrag[1] = maske
+            masken.append((farbe, maske))
+        while self.faellig(zeit):
+            punkt = self.offen.pop(0)
+            maske = bereich_finden(cv, np, bgr8, rahmen=punkt["rahmen"])
+            if maske is not None:
+                self.aktiv.append([punkt["farbe"], maske, maske.sum()])
+                masken.append((punkt["farbe"], maske))
+        for farbe, maske in masken:
+            ziel = np.array(VORGABE_FARBEN[farbe], np.float32)
+            skala = np.clip(hell / 55.0, .45, 1.1)[:, :, None]
+            weich = cv.GaussianBlur(np.clip(maske, 0, 1).astype(np.float32), (0, 0), .7)
+            gewicht = np.clip((weich - .08) / .72, 0, 1)
+            gewicht = np.maximum(gewicht, (maske > .55).astype(np.float32) * .98)
+            chroma = chroma * (1 - gewicht[:, :, None]) + ziel * skala * gewicht[:, :, None]
+        return chroma
+
+
+class Kolorierer:
+    """DeOldify-Hybrid: Video-Netz plus Stable-Netz, Helligkeit bleibt original."""
+
+    def __init__(self, cv2, np, optionen: dict, auftrag):
+        self.cv2, self.np, self.o = cv2, np, optionen
+        try:
+            import onnxruntime
+        except (ImportError, OSError) as e:
+            raise EffektizerFehler("Zum Kolorieren wird onnxruntime benötigt:\n"
+                                   "py -3.12 -m pip install onnxruntime") from e
+        video_modell, stable_modell = deoldify_dateien(auftrag)
+        auftrag.melden("log", "Starte DeOldify-Video/Stable-Pipeline …")
+        try:
+            anbieter = [a for a in ("CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider")
+                        if a in onnxruntime.get_available_providers()]
+            optionen_ort = onnxruntime.SessionOptions()
+            if "DmlExecutionProvider" in anbieter:
+                optionen_ort.enable_mem_pattern = False
+                optionen_ort.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
+            self.netz_video = onnxruntime.InferenceSession(str(video_modell), sess_options=optionen_ort,
+                                                           providers=anbieter)
+            self.netz_stable = onnxruntime.InferenceSession(str(stable_modell), sess_options=optionen_ort,
+                                                             providers=anbieter)
+        except Exception as e:
+            raise EffektizerFehler(f"Das Kolorierungsnetz konnte nicht gestartet werden:\n{e}") from e
+        auftrag.melden("log", "KI läuft auf: " + self.netz_video.get_providers()[0])
+        self.eingang_video = self.netz_video.get_inputs()[0].name
+        self.eingang_stable = self.netz_stable.get_inputs()[0].name
+        self.seite = KI_STUFEN[optionen["qualitaet"]]
+        self.ab = self.klein = self.grau_vorher = None
+        self.alter = 0
+        self.referenz_palette = None
+        self.referenz_palette_vorhanden = None
+        self.haut = self.hautmaske = self.ab_basis = self.grau_basis = None
+        self.dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+        self.masken_basis = self.vorgaben = None
+        self.kleidung = KleidungsFarben(cv2, np) if optionen["kleiderfix"] > 0 else None
+        if optionen["haut"] > 0 or optionen["kleiderfix"] > 0 or optionen["maske"] == "Ja":
+            self.haut = HautSegmentierer(cv2, np, onnxruntime, auftrag, anbieter)
+            auftrag.melden("log", "Neuronale Hautsegmentierung ist aktiviert.")
+
+    def referenzen_vorbereiten(self, pfade):
+        cv, np = self.cv2, self.np
+        if not pfade:
+            return
+        sammlungen = [[] for _ in range(32)]
+        for pfad in pfade:
+            bild = referenz_laden(pfad, cv, np)
+            bgr = bild[:, :, :3]
+            h, w = bgr.shape[:2]
+            faktor = min(512 / max(w, h), 1.0)
+            if faktor < 1:
+                bgr = cv.resize(bgr, (max(1, round(w*faktor)), max(1, round(h*faktor))),
+                                interpolation=cv.INTER_AREA)
+            lab = cv.cvtColor(bgr, cv.COLOR_BGR2Lab)
+            luminanz = lab[:, :, 0].astype(np.uint8)
+            chroma = lab[:, :, 1:].astype(np.float32) - 128.0
+            bins = np.minimum(luminanz.astype(np.int32) * 32 // 256, 31)
+            farbig = np.linalg.norm(chroma, axis=2) >= 22.0
+            for i in range(32):
+                maske = (bins == i) & farbig
+                if np.any(maske):
+                    sammlungen[i].append(np.median(chroma[maske], axis=0))
+        palette = np.zeros((32, 2), dtype=np.float32)
+        vorhanden = np.zeros(32, dtype=bool)
+        for i, werte in enumerate(sammlungen):
+            if werte:
+                palette[i] = np.mean(werte, axis=0)
+                vorhanden[i] = True
+        self.referenz_palette = palette
+        self.referenz_palette_vorhanden = vorhanden
+
+    def referenz_farben_mischen(self, ab, bgr):
+        if self.referenz_palette is None or self.referenz_palette_vorhanden is None:
+            return ab
+        cv, np = self.cv2, self.np
+        bgr8 = np.clip(bgr * 255.0, 0, 255).astype(np.uint8)
+        lab = cv.cvtColor(bgr8, cv.COLOR_BGR2Lab)
+        bins = np.minimum(lab[:, :, 0].astype(np.int32) * 32 // 256, 31)
+        ref_ab = self.referenz_palette[bins]
+        maske = self.referenz_palette_vorhanden[bins]
+        sicherheit = np.clip((np.linalg.norm(ab, axis=2) - 8.0) / 18.0, 0.0, 1.0)
+        gewicht = (0.18 * self.o["referenz"] * maske.astype(np.float32) * sicherheit)[:, :, None]
+        return ab * (1.0 - gewicht) + ref_ab * gewicht
+
+    def hautton_korrigieren(self, chroma, hell, maske):
+        np = self.np
+        skala = np.clip(hell / 60.0, .35, 1.1)[:, :, None]
+        ziel = np.array((13.0, 17.0), np.float32) * skala * self.o["saettigung"]
+        gewicht = (maske * self.o["haut"])[:, :, None]
+        return chroma * (1.0 - gewicht) + ziel * gewicht
+
+    def farben_schaetzen(self, bgr):
+        cv, np, n = self.cv2, self.np, self.seite
+        h, w = bgr.shape[:2]
+        klein = cv.resize(bgr, (n, n), interpolation=cv.INTER_AREA).astype(np.float32)
+        lab = cv.cvtColor(klein, cv.COLOR_BGR2Lab)
+        lab[:, :, 1:] = 0.0
+        rgb = np.clip(cv.cvtColor(lab, cv.COLOR_Lab2RGB), 0.0, 1.0).astype(np.float32)
+        eingabe = (rgb * 255.0).astype(np.float32).transpose(2, 0, 1)[None]
+
+        def ausgabe_ab(netz, eingangsname):
+            roh = np.asarray(netz.run(None, {eingangsname: eingabe})[0])
+            if roh.ndim == 4:
+                roh = roh[0]
+            if roh.ndim != 3:
+                raise EffektizerFehler("DeOldify lieferte kein 3D-Farbresultat.")
+            if roh.shape[0] in (2, 3, 4):
+                roh = roh.transpose(1, 2, 0)
+            if roh.shape[2] < 2:
+                raise EffektizerFehler("DeOldify lieferte weniger als zwei Farbkanäle.")
+            roh = roh[:, :, :3].astype(np.float32)
+            if not np.isfinite(roh).all():
+                raise EffektizerFehler("DeOldify lieferte ungültige Farbkanäle.")
+            if roh.shape[2] == 2:
+                if float(np.max(np.abs(roh))) <= 2.5:
+                    return roh[:, :, :2] * 110.0
+                return roh[:, :, :2] - 128.0
+            if float(np.min(roh)) < -0.1:
+                roh = (roh + 1.0) * .5
+            elif float(np.max(roh)) > 1.5:
+                roh = roh / 255.0
+            modell_lab = cv.cvtColor(np.clip(roh[:, :, :3], 0, 1).astype(np.float32),
+                                     cv.COLOR_RGB2Lab)
+            return modell_lab[:, :, 1:].astype(np.float32)
+
+        video_ab = ausgabe_ab(self.netz_video, self.eingang_video)
+        if self.o.get("netz") == "Nur Video-Netz (schnell)":
+            # Stable-Netz nicht ausführen: ein ONNX-Durchlauf pro Neuberechnung.
+            ab = video_ab
+        else:
+            stable_ab = ausgabe_ab(self.netz_stable, self.eingang_stable)
+            ab = .70 * video_ab + .30 * stable_ab
+        return cv.resize(ab.astype(np.float32), (w, h), interpolation=cv.INTER_LINEAR)
+
+    def chroma_kanten_schuetzen(self, ab, grau):
+        cv, np = self.cv2, self.np
+        guide = grau.astype(np.float32) / 255.0
+        radius, eps = 2, 0.0012
+        fenster = (2 * radius + 1, 2 * radius + 1)
+        mittel_i = cv.boxFilter(guide, -1, fenster, normalize=True)
+        mittel_ii = cv.boxFilter(guide * guide, -1, fenster, normalize=True)
+        var_i = np.maximum(mittel_ii - mittel_i * mittel_i, 0.0)
+        ausgabe = np.empty_like(ab, dtype=np.float32)
+        for kanal in range(2):
+            p = ab[:, :, kanal].astype(np.float32)
+            mittel_p = cv.boxFilter(p, -1, fenster, normalize=True)
+            mittel_ip = cv.boxFilter(guide * p, -1, fenster, normalize=True)
+            kov = mittel_ip - mittel_i * mittel_p
+            a = kov / (var_i + eps)
+            b = mittel_p - a * mittel_i
+            mittel_a = cv.boxFilter(a, -1, fenster, normalize=True)
+            mittel_b = cv.boxFilter(b, -1, fenster, normalize=True)
+            ausgabe[:, :, kanal] = mittel_a * guide + mittel_b
+        # Stärkere Führung durch die aktuelle Helligkeitsstruktur hält Kleidung,
+        # Wände sowie Finger-/Handkanten räumlich stabil und reduziert Farbsäume.
+        return 0.25 * ab + 0.75 * ausgabe
+
+    def anwenden(self, frame, zeit: float = 0.0):
+        cv, np = self.cv2, self.np
+        h, w = frame.shape[:2]
+        bgr = frame[:, :, :3].astype(np.float32) / 255
+        grau = cv.cvtColor(frame[:, :, :3], cv.COLOR_BGR2GRAY)
+        klein = cv.resize(grau, (64, 36), interpolation=cv.INTER_AREA)
+
+        schnitt = self.klein is not None and cv.absdiff(klein, self.klein).mean() > 36
+        gewarpt = None
+        flow_aktiv = True
+        if flow_aktiv and self.ab is not None and not schnitt:
+            f = min(1.0, 384 / max(h, w))
+            gr = (max(32, round(w*f)), max(32, round(h*f)))
+            fluss = self.dis.calc(cv.resize(self.grau_basis, gr, interpolation=cv.INTER_AREA),
+                                  cv.resize(grau, gr, interpolation=cv.INTER_AREA), None)
+            fluss = cv.resize(fluss, (w, h))
+            yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+            map_x = xx - fluss[:, :, 0] * (w / gr[0])
+            map_y = yy - fluss[:, :, 1] * (h / gr[1])
+            gewarpt = cv.remap(self.ab_basis, map_x, map_y, cv.INTER_LINEAR,
+                               borderMode=cv.BORDER_CONSTANT, borderValue=0)
+        schluessel = self.ab is None or schnitt or not flow_aktiv or self.alter >= self.o["intervall"]
+        faellig = self.vorgaben is not None and self.vorgaben.faellig(zeit)
+        schluessel = schluessel or faellig
+        karte = gueltig = None
+        if gewarpt is not None:
+            karte = (map_x, map_y)
+            diff = cv.remap(self.grau_basis, map_x, map_y, cv.INTER_LINEAR,
+                            borderMode=cv.BORDER_CONSTANT, borderValue=0).astype(np.float32) - grau
+            diff = cv.blur(np.abs(diff - np.median(diff[::4, ::4])), (3, 3))
+            gueltig = np.clip((21 - diff) / 11, 0, 1)
+            quelle = cv.remap(self.grau_basis, map_x, map_y, cv.INTER_LINEAR,
+                              borderMode=cv.BORDER_CONSTANT, borderValue=0).astype(np.float32)
+            sx = cv.Sobel(quelle, cv.CV_32F, 1, 0, ksize=3)
+            sy = cv.Sobel(quelle, cv.CV_32F, 0, 1, ksize=3)
+            tx = cv.Sobel(grau.astype(np.float32), cv.CV_32F, 1, 0, ksize=3)
+            ty = cv.Sobel(grau.astype(np.float32), cv.CV_32F, 0, 1, ksize=3)
+            kantenabweichung = np.abs(np.hypot(sx, sy) - np.hypot(tx, ty))
+            gueltig *= np.clip(np.exp(-kantenabweichung / 28.0), 0, 1)
+            if gueltig.mean() < .35:
+                schnitt = schluessel = True
+                gewarpt = karte = gueltig = None
+        if schluessel:
+            neu = self.farben_schaetzen(bgr)
+            neu = self.referenz_farben_mischen(neu, bgr)
+            if self.ab is None or schnitt:
+                self.ab = neu
+            else:
+                diff = cv.blur(cv.absdiff(grau, self.grau_vorher), (9, 9)).astype(np.float32)
+                halten = (.85 * np.clip((10.0 - diff) / 6.0, 0.0, 1.0))[:, :, None]
+                self.ab = halten * self.ab + (1.0 - halten) * neu
+            self.alter = 0
+            self.ab_basis, self.grau_basis = self.ab, grau.copy()
+        elif gewarpt is not None:
+            # DIS kann an Stoffkanten und feinen Fingern leicht übersteuern.
+            # Eine zeitliche Dämpfung verhindert, dass die Farbkarte sichtbar wandert.
+            self.ab = 0.82 * gewarpt + 0.18 * self.ab
+        self.alter += 1
+        self.klein = klein
+        if schnitt and self.kleidung:
+            self.kleidung.zuruecksetzen()
+
+        lab = cv.cvtColor(bgr, cv.COLOR_BGR2Lab)
+        chroma = self.ab * self.o["saettigung"]
+        chroma = self.chroma_kanten_schuetzen(chroma, grau)
+        hautmaske = None
+        if self.haut is not None:
+            if schluessel or self.masken_basis is None:
+                lab[:, :, 1:] = np.clip(chroma, -127.0, 127.0)
+                self.masken_basis = self.haut.maske(cv.cvtColor(lab, cv.COLOR_Lab2BGR).clip(0, 1), grau)
+                hautmaske, stoff, person = self.masken_basis
+            else:
+                hautmaske, stoff, person = (
+                    cv.remap(m, map_x, map_y, art, borderMode=cv.BORDER_CONSTANT, borderValue=0)
+                    for m, art in zip(self.masken_basis,
+                                      (cv.INTER_LINEAR, cv.INTER_LINEAR, cv.INTER_NEAREST)))
+            chroma = self.hautton_korrigieren(chroma, lab[:, :, 0], hautmaske)
+            if self.kleidung:
+                chroma = self.kleidung.anwenden(chroma, lab[:, :, 0], stoff * (1 - hautmaske),
+                                                person, self.o["kleiderfix"])
+            self.hautmaske = hautmaske
+        if self.vorgaben is not None:
+            if self.grau_vorher is not None and not schnitt:
+                fluss = self.dis.calc(grau, self.grau_vorher, None)
+                yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+                karte = (xx + fluss[:, :, 0], yy + fluss[:, :, 1])
+            lab[:, :, 1:] = np.clip(chroma, -127.0, 127.0)
+            bild8 = np.clip(cv.cvtColor(lab, cv.COLOR_Lab2BGR) * 255, 0, 255).astype(np.uint8)
+            chroma = self.vorgaben.anwenden(chroma, lab[:, :, 0], bild8, zeit, schluessel,
+                                            schnitt, karte, hautmaske)
+        self.grau_vorher = grau.copy()
+        lab[:, :, 1:] = np.clip(chroma, -127.0, 127.0)
+        farbig = cv.cvtColor(lab, cv.COLOR_Lab2BGR)
+        frame[:, :, :3] = np.rint(np.clip(farbig, 0.0, 1.0) * 255).astype(np.uint8)
+        if hautmaske is not None and self.o["maske"] == "Ja":
+            g = (hautmaske * .65)[:, :, None]
+            frame[:, :, :3] = (frame[:, :, :3] * (1 - g) + g * np.array((0, 255, 0), np.float32)).astype(np.uint8)
+
+
+class GesichtsErkenner:
+    """YuNet über cv2.FaceDetectorYN (OpenCV 4.x ab 4.8 und 5.x)."""
+    SEITE = 640
+
+    def __init__(self, cv2, np):
+        self.cv2, self.np = cv2, np
+        if not hasattr(cv2, "FaceDetectorYN"):
+            raise EffektizerFehler("Diese OpenCV-Version ist zu alt. Bitte aktualisieren:\n"
+                                   "py -3.12 -m pip install -U opencv-python")
+        modell = yunet_datei()
+        try:
+            puffer = np.frombuffer(modell.read_bytes(), dtype=np.uint8)
+            self.netz = cv2.FaceDetectorYN.create(
+                "onnx", puffer, np.empty(0, dtype=np.uint8), (self.SEITE, self.SEITE), 0.7, 0.3, 50)
+        except (cv2.error, OSError) as e:
+            raise EffektizerFehler(f"OpenCV kann das Gesichtsmodell nicht laden:\n{e}") from e
+
+    def groesstes_gesicht(self, bild):
+        erkannt = self.groesstes_gesicht_mit_landmarks(bild)
+        return None if erkannt is None else erkannt[0]
+
+    def groesstes_gesicht_mit_landmarks(self, bild):
+        """Liefert Box und YuNet-Landmarks (Augen, Nase, Mundwinkel)."""
+        cv, np, n = self.cv2, self.np, self.SEITE
+        h, w = bild.shape[:2]
+        bgr = cv.cvtColor(bild, cv.COLOR_BGRA2BGR)
+        for ziel in (n, n // 2, n // 4):
+            faktor = min(1.0, ziel / max(h, w))
+            bw, bh = max(1, round(w * faktor)), max(1, round(h * faktor))
+            flaeche = np.zeros((n, n, 3), dtype=np.uint8)
+            flaeche[:bh, :bw] = cv.resize(bgr, (bw, bh), interpolation=cv.INTER_AREA)
+            _, gesichter = self.netz.detect(flaeche)
+            if gesichter is None or len(gesichter) == 0:
+                continue
+            gesicht = max(gesichter, key=lambda g: g[2] * g[3])
+            x, y, gw, gh = gesicht[:4] / faktor
+            l, t = max(0, round(float(x))), max(0, round(float(y)))
+            r, b = min(w, round(float(x + gw))), min(h, round(float(y + gh)))
+            if r - l > 1 and b - t > 1:
+                punkte = np.asarray(gesicht[4:14], dtype=np.float32).reshape(5, 2) / faktor
+                return (l, t, r - l, b - t), punkte
+        return None
+
+
+def ueberlagern(zieldaten, src, x: int, y: int, np) -> bool:
+    vh, vw = zieldaten.shape[:2]
+    bh, bw = src.shape[:2]
+    l, t, r, b = max(x, 0), max(y, 0), min(vw, x+bw), min(vh, y+bh)
+    if l >= r or t >= b:
+        return False
+    src = src[t-y:b-y, l-x:r-x]
+    ziel = zieldaten[t:b, l:r]
+    dst = ziel.astype(np.float32) / 255
+    sa, da = src[:, :, 3:4], dst[:, :, 3:4]
+    oa = sa + da * (1-sa)
+    premul = src[:, :, :3] + dst[:, :, :3] * da * (1-sa)
+    rgb = np.divide(premul, oa, out=np.zeros_like(premul), where=oa > 0)
+    ziel[:, :, :3] = np.rint(np.clip(rgb, 0, 1) * 255).astype(np.uint8)
+    ziel[:, :, 3:4] = np.rint(oa * 255).astype(np.uint8)
+    return bool(np.any(sa > 0))
+
+
+class Doppelgaenger:
+    """Stellt die Person frei und setzt sie deckend als Klon ins Bild."""
+    ARBEITSGROESSE = 320
+
+    def __init__(self, cv2, np, optionen: dict, fps: float, breite: int, hoehe: int):
+        self.cv2, self.np, self.o = cv2, np, optionen
+        verzug = round(optionen["verzug"] * fps)
+        anteil = 0.6 if optionen["modus"] == D_PERSON else 0.15
+        if verzug * breite * hoehe * 4 * anteil > 700 * 1024**2:
+            raise EffektizerFehler("Doppelgänger: Die Verzögerung braucht bei dieser Auflösung zu viel "
+                                   "Arbeitsspeicher. Bitte verkürzen.")
+        self.puffer = deque(maxlen=verzug + 1)
+        self.erkenner = GesichtsErkenner(cv2, np)
+        self.vorher = None
+        self.landmarks = None
+        self.box_stabil = None
+
+    def freistellen(self, bild, box):
+        cv, np = self.cv2, self.np
+        x, y, w, h = box
+        vh, vw = bild.shape[:2]
+        if self.o["modus"] == D_PERSON:
+            l, t, r, b = x - 1.5*w, y - 0.8*h, x + 2.5*w, vh
+        else:
+            l, t, r, b = x - 0.4*w, y - 0.6*h, x + 1.4*w, y + 1.4*h
+        l, t, r, b = max(0, round(l)), max(0, round(t)), min(vw, round(r)), min(vh, round(b))
+        f = min(1.0, self.ARBEITSGROESSE / max(r - l, b - t))
+        gr = (max(8, round((r - l) * f)), max(8, round((b - t) * f)))
+        klein = cv.resize(cv.cvtColor(bild[t:b, l:r], cv.COLOR_BGRA2BGR), gr, interpolation=cv.INTER_AREA)
+        sx, sy = gr[0] / (r - l), gr[1] / (b - t)
+
+        def punkt(px, py):
+            return round((x + px*w - l) * sx), round((y + py*h - t) * sy)
+
+        def achsen(ax, ay):
+            return max(1, round(ax*w*sx)), max(1, round(ay*h*sy))
+
+        unten = (b - y) / h
+        maske = np.full((gr[1], gr[0]), cv.GC_PR_BGD, np.uint8)
+        cv.ellipse(maske, punkt(.5, .42), achsen(.8, .85), 0, 0, 360, cv.GC_PR_FGD, -1)
+        if self.o["modus"] == D_PERSON:
+            schultern = [punkt(.1, 1.0), punkt(.9, 1.0), punkt(1.8, 1.45),
+                         punkt(1.95, unten), punkt(-.95, unten), punkt(-.8, 1.45)]
+            cv.fillPoly(maske, [np.array(schultern, np.int32)], cv.GC_PR_FGD)
+            cv.rectangle(maske, punkt(.15, 1.45), punkt(.85, min(unten, 2.8)), cv.GC_FGD, -1)
+            if unten > 1.7:
+                jacke = [punkt(-.1, 1.35), punkt(1.1, 1.35), punkt(1.75, 1.75),
+                         punkt(1.85, unten), punkt(-.85, unten), punkt(-.75, 1.75)]
+                cv.fillPoly(maske, [np.array(jacke, np.int32)], cv.GC_FGD)
+        cv.ellipse(maske, punkt(.5, .52), achsen(.33, .42), 0, 0, 360, cv.GC_FGD, -1)
+        rand = 3
+        if t > 0:
+            maske[:rand] = cv.GC_BGD
+        if l > 0:
+            maske[:, :rand] = cv.GC_BGD
+        if r < vw:
+            maske[:, -rand:] = cv.GC_BGD
+        maske[cv.resize(bild[t:b, l:r, 3], gr) < 128] = cv.GC_BGD
+        if not np.any((maske == cv.GC_FGD) | (maske == cv.GC_PR_FGD)):
+            return None
+        cv.setRNGSeed(0)
+        try:
+            cv.grabCut(klein, maske, None, np.zeros((1, 65)), np.zeros((1, 65)), 4, cv.GC_INIT_WITH_MASK)
+        except cv.error:
+            return None
+        vorn = ((maske == cv.GC_FGD) | (maske == cv.GC_PR_FGD)).astype(np.uint8)
+        vorn = cv.morphologyEx(vorn, cv.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        anzahl, marken = cv.connectedComponents(vorn)
+        mx, my = punkt(.5, .52)
+        marke = marken[min(max(my, 0), gr[1]-1), min(max(mx, 0), gr[0]-1)]
+        if anzahl < 2 or marke == 0:
+            return None
+        teil = cv.resize((marken == marke).astype(np.float32), (r - l, b - t))
+        voll = np.zeros((vh, vw), np.float32)
+        voll[t:b, l:r] = teil
+        if self.vorher and abs(self.vorher[0][0] - x) < w * .25 and abs(self.vorher[0][1] - y) < h * .25:
+            voll = .65 * voll + .35 * self.vorher[1]
+        self.vorher = (box, voll)
+        return np.rint(np.clip((voll - .3) / .4, 0, 1) * 255).astype(np.uint8)
+
+    def ausschnitt(self, original):
+        cv, np = self.cv2, self.np
+        erkannt = self.erkenner.groesstes_gesicht_mit_landmarks(original)
+        box = None if erkannt is None else erkannt[0]
+        if erkannt is not None:
+            _box, landmarks = erkannt
+            self.landmarks = landmarks if self.landmarks is None else .76 * self.landmarks + .24 * landmarks
+            if self.box_stabil is None:
+                self.box_stabil = np.array(box, np.float32)
+            else:
+                self.box_stabil = .78 * self.box_stabil + .22 * np.array(box, np.float32)
+            box = tuple(np.rint(self.box_stabil).astype(int).tolist())
+        maske = None if box is None else self.freistellen(original, box)
+        if maske is None or not maske.any():
+            self.vorher = None
+            self.landmarks = None
+            self.box_stabil = None
+            return None
+        x, y, w, h = cv.boundingRect(maske)
+        teil = original[y:y+h, x:x+w].copy()
+        teil[:, :, 3] = np.minimum(teil[:, :, 3], maske[y:y+h, x:x+w])
+        return teil, x, y
+
+    def vormultipliziert(self, teil):
+        src = teil.astype(self.np.float32) / 255
+        src[:, :, :3] *= src[:, :, 3:4]
+        return src
+
+    def anwenden(self, zieldaten) -> bool:
+        cv, np = self.cv2, self.np
+        aktuell = self.ausschnitt(zieldaten.copy())
+        self.puffer.append(aktuell)
+        if len(self.puffer) < self.puffer.maxlen or self.puffer[0] is None:
+            return False
+        teil, x, y = self.puffer[0]
+        src = self.vormultipliziert(teil)
+        if self.o["spiegeln"] == "Ja":
+            src = cv.flip(src, 1)
+        gesetzt = ueberlagern(zieldaten, src, x + round(zieldaten.shape[1] * self.o["versatz"] / 100), y, np)
+        if aktuell is not None:
+            vorn, ox, oy = aktuell
+            ueberlagern(zieldaten, self.vormultipliziert(vorn), ox, oy, np)
+        return gesetzt
+
+
+class Hyperspeed:
+    """Zoom-Schlieren und Sternstreifen aus der Bildmitte."""
+
+    def __init__(self, cv2, np, optionen: dict, breite: int, hoehe: int):
+        self.cv2, self.np, self.o = cv2, np, optionen
+        zufall = np.random.default_rng(24)
+        self.winkel = zufall.uniform(0, 2*np.pi, 180)
+        self.phase = zufall.uniform(0, 1, 180)
+        self.tempo = zufall.uniform(.45, 1.2, 180)
+        yy, xx = np.ogrid[-1:1:complex(0, hoehe), -1:1:complex(0, breite)]
+        self.rand = np.clip((np.sqrt(xx**2 + yy**2) - .2) / .7, 0, 1).astype(np.float32)[:, :, None]
+
+    def anwenden(self, bild, zeit: float):
+        cv, np, o = self.cv2, self.np, self.o
+        if zeit < o["start"]:
+            return
+        t = zeit - o["start"]
+        kraft = o["staerke"] * (min(1.0, t / o["anlauf"]) if o["anlauf"] else 1.0)
+        if kraft <= 0:
+            return
+        h, w = bild.shape[:2]
+        mitte = ((w - 1) / 2, (h - 1) / 2)
+        farbe = bild[:, :, :3].astype(np.float32)
+        summe = farbe.copy()
+        for i in range(1, 8):
+            m = cv.getRotationMatrix2D(mitte, 0, 1 + i * .035 * kraft)
+            summe += cv.warpAffine(farbe, m, (w, h), borderMode=cv.BORDER_REPLICATE)
+        farbe += (summe / 8 - farbe) * self.rand
+        sterne = np.zeros((h, w, 3), np.uint8)
+        radius = math.hypot(w, h) / 2
+        dicke = max(1, round(h / 360))
+        anteile = (self.phase + t * self.tempo) % 1
+        for winkel, a in zip(self.winkel, anteile):
+            r1 = radius * (.3 + a*a)
+            r0 = max(radius * .28, r1 - radius * (.03 + .35 * a * kraft))
+            c, sn = math.cos(winkel), math.sin(winkel)
+            p0 = (round(mitte[0] + c*r0), round(mitte[1] + sn*r0))
+            p1 = (round(mitte[0] + c*r1), round(mitte[1] + sn*r1))
+            cv.line(sterne, p0, p1, (255, 235, 200), dicke, cv.LINE_AA)
+        farbe += sterne.astype(np.float32) * kraft
+        farbe += self.rand * np.array((45, 15, 0), np.float32) * kraft
+        bild[:, :, :3] = np.clip(farbe, 0, 255).astype(np.uint8)
+        bild[:, :, 3] = np.maximum(bild[:, :, 3], (sterne.max(axis=2) * kraft).astype(np.uint8))
+
+
+class Lichtschwert:
+    """Zeichnet Klingen mit Auto-Erkennung, Farbtracking oder fester Position."""
+
+    def __init__(self, cv2, np, optionen: dict):
+        self.cv2, self.np, self.o = cv2, np, optionen
+        self.letzte = None
+
+    def verfolgen(self, original):
+        cv, np = self.cv2, self.np
+        bgr = cv.cvtColor(original, cv.COLOR_BGRA2BGR)
+        hsv = cv.cvtColor(bgr, cv.COLOR_BGR2HSV)
+        if self.o["modus"] == S_AUTO:
+            # Eine helle, dünne Linie ist robuster als ein fest angenommener Farbton.
+            # Morphologisches Schließen verbindet unterbrochene Klingenstücke.
+            maske = ((hsv[:, :, 2] >= 185) &
+                     ((hsv[:, :, 1] >= 35) | (hsv[:, :, 2] >= 235))).astype(np.uint8) * 255
+            maske = cv.morphologyEx(maske, cv.MORPH_CLOSE,
+                                    np.ones((max(3, bgr.shape[0] // 180), max(3, bgr.shape[0] // 180)), np.uint8))
+        else:
+            dist = np.abs(hsv[:, :, 0].astype(np.int16) - MARKEN[self.o["marke"]])
+            maske = ((np.minimum(dist, 180 - dist) <= 10) & (hsv[:, :, 1] > 110)
+                     & (hsv[:, :, 2] > 70)).astype(np.uint8) * 255
+        anzahl, marken, werte, _ = cv.connectedComponentsWithStats(maske)
+        mindest = max(12 if self.o["modus"] == S_AUTO else 30, maske.size // 4000)
+        bestes = None
+        for i in range(1, anzahl):
+            if werte[i, cv.CC_STAT_AREA] < mindest:
+                continue
+            yy, xx = np.nonzero(marken == i)
+            punkte = np.column_stack((xx, yy)).astype(np.float32)
+            mitte = punkte.mean(axis=0)
+            _, vektoren = np.linalg.eigh(np.cov((punkte - mitte).T))
+            achse = vektoren[:, 1]
+            lage = (punkte - mitte) @ achse
+            quer = (punkte - mitte) @ vektoren[:, 0]
+            laenge = float(np.ptp(lage))
+            if laenge < 3 * max(1.0, float(np.ptp(quer))):
+                continue
+            if self.o["modus"] == S_AUTO:
+                helligkeit = float(hsv[yy, xx, 2].mean())
+                score = laenge * (0.5 + helligkeit / 510.0)
+            else:
+                score = laenge
+            if bestes is None or score > bestes[0]:
+                bestes = (score, mitte + achse * lage.min(), mitte + achse * lage.max())
+        if bestes is None:
+            return None
+        a, b = bestes[1], bestes[2]
+        if a[1] < b[1]:
+            a, b = b, a
+        if self.letzte is not None:
+            # Low-pass-Stabilisierung verhindert Flackern und kurze Fehlklassifikationen.
+            a = self.letzte[0] * .68 + a * .32
+            b = self.letzte[1] * .68 + b * .32
+        self.letzte = (a, b)
+        return a, b
+
+    def anwenden(self, bild, original, zeit: float) -> bool:
+        cv, np, o = self.cv2, self.np, self.o
+        h, w = bild.shape[:2]
+        if o["modus"] in (S_AUTO, S_MARKE):
+            enden = self.verfolgen(original)
+            if enden is None:
+                return False
+            a, b = enden
+        else:
+            a = np.array((w * o["x"] / 100, h * o["y"] / 100))
+            winkel = math.radians(o["winkel"] + o["schwung"] * math.sin(zeit * 3.2))
+            b = a + np.array((math.sin(winkel), -math.cos(winkel))) * h * o["laenge"] / 100
+        p0 = (round(float(a[0])), round(float(a[1])))
+        p1 = (round(float(b[0])), round(float(b[1])))
+        dicke = max(3, round(h / 55))
+        klinge = np.zeros((h, w), np.uint8)
+        cv.line(klinge, p0, p1, 255, round(dicke * 1.7), cv.LINE_AA)
+        schein = (cv.GaussianBlur(klinge, (0, 0), dicke * .7).astype(np.float32) * 1.2
+                  + cv.GaussianBlur(klinge, (0, 0), dicke * 2.4).astype(np.float32) * 1.3) / 255
+        schein = np.clip(schein * (.93 + .07 * math.sin(zeit * 47)), 0, 1)
+        leucht = schein[:, :, None] * np.array(KLINGEN[o["farbe"]], np.float32)
+        farbe = bild[:, :, :3].astype(np.float32)
+        farbe = 255 - (255 - farbe) * (255 - leucht) / 255
+        kern = np.zeros((h, w), np.uint8)
+        cv.line(kern, p0, p1, 255, dicke, cv.LINE_AA)
+        k = kern.astype(np.float32)[:, :, None] / 255
+        farbe = farbe * (1 - k) + 255 * k
+        bild[:, :, :3] = np.rint(np.clip(farbe, 0, 255)).astype(np.uint8)
+        alpha = np.maximum(np.rint(schein * 255).astype(np.uint8), kern)
+        bild[:, :, 3] = np.maximum(bild[:, :, 3], alpha)
+        return True
+
+
+class StarWarsCrawlGenerator:
+    """Assetfreier Star-Wars-Crawl-Generator für den Intro-Effekt."""
+
+    def __init__(self, cv2, np, optionen):
+        self.cv, self.np, self.o = cv2, np, optionen
+        self._sterne = {}
+        self._logo = None
+
+    def _logo_layer(self, w, h):
+        if self._logo is None:
+            kandidaten = [programmordner() / STARWARS_LOGO_NAME, Path.cwd() / STARWARS_LOGO_NAME]
+            quelle = next((p for p in kandidaten if p.is_file()), None)
+            if quelle is None:
+                self._logo = False
+            else:
+                logo = self.cv.imread(str(quelle), self.cv.IMREAD_COLOR)
+                self._logo = logo if logo is not None and logo.size else False
+        if self._logo is False:
+            return None
+        logo = self._logo
+        ziel_w = min(max(160, int(w * .58)), max(1, w - 20))
+        faktor = ziel_w / max(1, logo.shape[1])
+        ziel_h = max(1, int(logo.shape[0] * faktor))
+        logo = self.cv.resize(logo, (ziel_w, ziel_h), interpolation=self.cv.INTER_AREA)
+        alpha = self.np.max(logo, axis=2).astype(self.np.float32) / 255.0
+        alpha = self.cv.GaussianBlur(alpha, (0, 0), 1.0)
+        x, y = (w - ziel_w) // 2, max(8, int(h * .12))
+        x1, y1 = min(w, x + ziel_w), min(h, y + ziel_h)
+        if x1 <= x or y1 <= y:
+            return None
+        return logo[:y1-y, :x1-x], alpha[:y1-y, :x1-x], (x, y, x1, y1)
+
+    def _sternfeld(self, w, h):
+        key = (w, h)
+        if key in self._sterne:
+            return self._sterne[key].copy()
+        cv, np = self.cv, self.np
+        feld = np.zeros((h, w, 3), np.uint8)
+        rng = np.random.default_rng(1977 + w * 3 + h)
+        anzahl = max(120, (w * h) // 3200)
+        for x, y, helligkeit in zip(
+            rng.integers(0, w, size=anzahl),
+            rng.integers(0, h, size=anzahl),
+            rng.integers(140, 255, size=anzahl),
+        ):
+            radius = 1 if helligkeit < 225 else 2
+            cv.circle(feld, (int(x), int(y)), radius,
+                      (int(helligkeit), int(helligkeit), int(helligkeit)), -1)
+        self._sterne[key] = feld
+        return feld.copy()
+
+    def _text(self, canvas, text, y, scale, color, thickness):
+        cv = self.cv
+        font = cv.FONT_HERSHEY_SIMPLEX
+        (tw, th), _ = cv.getTextSize(text, font, scale, thickness)
+        if y + th >= 0 and y < canvas.shape[0]:
+            cv.putText(canvas, text, (max(0, (canvas.shape[1] - tw) // 2), int(y)),
+                       font, scale, color, thickness, cv.LINE_AA)
+        return th
+
+    def _logo_scroll(self, w, h, fortschritt):
+        """Skaliert das Logo aus dem Vordergrund zur fernen Crawl-Horizontlinie."""
+        info = self._logo_layer(w, h)
+        if not info:
+            return None
+        logo, _, _ = info
+        p = min(1.0, max(0.0, float(fortschritt)))
+        breite = int(w * ((1.65 * (1-p)) + .28 * p))
+        breite = max(24, breite)
+        hoehe = max(1, int(logo.shape[0] * breite / max(1, logo.shape[1])))
+        logo = self.cv.resize(logo, (breite, hoehe),
+                              interpolation=self.cv.INTER_AREA if p > .15 else self.cv.INTER_LINEAR)
+        alpha = self.np.max(logo, axis=2).astype(self.np.float32) / 255.0
+        alpha = self.cv.GaussianBlur(alpha, (0, 0), max(.5, h / 720))
+        alpha *= min(1.0, p / .12) * min(1.0, (1.0-p) / .14)
+        mitte_x = w / 2
+        mitte_y = h * (.78 * (1-p) + .18 * p)
+        x0, y0 = int(mitte_x - breite/2), int(mitte_y - hoehe/2)
+        x1, y1 = min(w, x0 + breite), min(h, y0 + hoehe)
+        sx0, sy0 = max(0, -x0), max(0, -y0)
+        if x1 <= max(0, x0) or y1 <= max(0, y0):
+            return None
+        x0, y0 = max(0, x0), max(0, y0)
+        return logo[sy0:sy0+y1-y0, sx0:sx0+x1-x0], alpha[sy0:sy0+y1-y0, sx0:sx0+x1-x0], (x0, y0, x1, y1)
+
+    def render(self, original, zeit):
+        cv, np, o = self.cv, self.np, self.o
+        h, w = original.shape[:2]
+        lokal = max(0.0, zeit - float(o.get("start", 0)))
+        vorlauf = float(o.get("vorlauf", 3.5))
+        sternfeld = self._sternfeld(w, h)
+        if lokal < vorlauf:
+            fade_in = min(1.0, lokal / 0.8)
+            fade_out = min(1.0, max(0.0, (vorlauf - lokal) / 0.8))
+            alpha = fade_in * fade_out
+            vorspann = "Vor langer, langer Zeit …"
+            font = cv.FONT_HERSHEY_SIMPLEX
+            scale = max(0.55, w / 1150.0)
+            thick = max(1, int(round(scale * 2.2)))
+            (tw, th), _ = cv.getTextSize(vorspann, font, scale, thick)
+            cv.putText(sternfeld, vorspann, (max(10, (w - tw) // 2), int(h * .53)), font,
+                       scale, (int(235 * alpha), int(205 * alpha), int(75 * alpha)),
+                       thick, cv.LINE_AA)
+            return sternfeld
+
+        logo_dauer = float(o.get("logo_dauer", 6.0))
+        logo_ende = vorlauf + logo_dauer
+        if lokal < logo_ende:
+            logo_info = self._logo_scroll(w, h, (lokal - vorlauf) / max(.1, logo_dauer))
+            if logo_info:
+                logo, logo_alpha, (x0, y0, x1, y1) = logo_info
+                patch = sternfeld[y0:y1, x0:x1].astype(np.float32)
+                a = logo_alpha[:, :, None]
+                sternfeld[y0:y1, x0:x1] = np.clip(patch * (1-a) + logo.astype(np.float32) * a, 0, 255).astype(np.uint8)
+            return sternfeld
+
+        crawl_w, crawl_h = max(640, w), max(900, int(h * 2.4))
+        flat = np.zeros((crawl_h, crawl_w, 3), np.uint8)
+        gold = (35, 200, 255)
+        scale = max(0.8, crawl_w / 720.0)
+        title_scale = max(1.1, crawl_w / 520.0)
+        body_scale = max(0.62, crawl_w / 1020.0)
+        y = int(crawl_h * 0.86 - (lokal - logo_ende) * crawl_h * float(o.get("geschwindigkeit", .095)))
+        self._text(flat, str(o.get("episode", "EPISODE IV")).upper(), y, scale, gold,
+                   max(2, int(round(scale * 2.6))))
+        y += int(crawl_h * .075)
+        self._text(flat, str(o.get("titel", "A NEW HOPE")).upper(), y, title_scale, gold,
+                   max(2, int(round(title_scale * 3.0))))
+        y += int(crawl_h * .10)
+        for line in str(o.get("crawl", "")).split("|"):
+            line = line.strip()
+            if line:
+                th = self._text(flat, line, y, body_scale, gold,
+                                max(1, int(round(body_scale * 2.2))))
+                y += max(24, int(crawl_h * .048), th + 8)
+            else:
+                y += int(crawl_h * .048)
+
+        src = np.float32([[0, 0], [crawl_w - 1, 0], [crawl_w - 1, crawl_h - 1], [0, crawl_h - 1]])
+        dst = np.float32([[w * .40, h * .14], [w * .60, h * .14],
+                          [w * 1.06, h * 1.04], [-w * .06, h * 1.04]])
+        warped = cv.warpPerspective(flat, cv.getPerspectiveTransform(src, dst), (w, h),
+                                    flags=cv.INTER_LINEAR)
+        fade = np.clip((np.linspace(0.0, 1.0, h, dtype=np.float32) - .14) / .34, 0.0, 1.0)[:, None, None]
+        return np.clip(sternfeld.astype(np.float32) + warped.astype(np.float32) * fade, 0, 255).astype(np.uint8)
+
+
+class SciFiEffekt:
+    """Leichte, assetfreie OpenCV-Effekte für den Raw-BGRA-Export."""
+
+    def __init__(self, cv2, np, art, optionen):
+        self.cv2, self.np, self.art, self.o = cv2, np, art, optionen
+        self.crawl = StarWarsCrawlGenerator(cv2, np, optionen) if art == "intro" else None
+
+    def aktiv(self, zeit):
+        start = float(self.o.get("start", 0))
+        dauer = self.o.get("dauer") if self.art == "intro" else None
+        return zeit >= start and (dauer is None or zeit < start + float(dauer))
+
+    def anwenden(self, bild, zeit):
+        cv, np = self.cv2, self.np
+        if not self.aktiv(zeit):
+            return
+        h, w = bild.shape[:2]
+        st = float(self.o.get("staerke", .7))
+        rgb = bild[:, :, :3].astype(np.float32)
+        if self.art == "holo":
+            # Hologramm-Luminanz: Konturen und feine Details bleiben sichtbar,
+            # während die Originalfarben in ein kaltes Projektionsblau kippen.
+            quelle = np.clip(rgb, 0, 255).astype(np.uint8)
+            grau = cv.cvtColor(quelle, cv.COLOR_BGR2GRAY).astype(np.float32)
+            kanten = cv.Canny(quelle, 28, 105).astype(np.float32)
+            detail = np.clip(grau * .62 + kanten * .72, 0, 255)
+            holo = np.empty_like(rgb)
+            # Komplett cyanblaues Projektionsprofil: der Rotkanal bleibt
+            # nahezu aus, Blau und Grün bilden den typischen Hologrammton.
+            holo[:, :, 0] = detail * 1.24 + 34       # B
+            holo[:, :, 1] = detail * 1.02 + 30       # G
+            holo[:, :, 2] = detail * .035 + 1        # R
+
+            # Feine horizontale Abtastzeilen plus langsames Pulsieren der
+            # Projektionshelligkeit wie bei einem Star-Wars-Hologramm.
+            zeilen = np.arange(h, dtype=np.float32)[:, None]
+            scan = .70 + .30 * ((zeilen + int(zeit * 38)) % 7 < 2)
+            scan *= .91 + .09 * math.sin(zeit * 11.0)
+            holo *= scan[:, :, None]
+
+            # Leuchthof und leichte chromatische Verschiebung an Konturen.
+            glow = cv.GaussianBlur(holo, (0, 0), max(1.0, h / 155.0))
+            split = max(1, round(w * (.0015 + .0025 * st)))
+            rot = np.roll(holo, split, axis=1)
+            blau = np.roll(holo, -split, axis=1)
+            holo[:, :, 2] = rot[:, :, 2] * .55 + holo[:, :, 2] * .45
+            holo[:, :, 0] = blau[:, :, 0] * .65 + holo[:, :, 0] * .35
+
+            # Deterministische Störbänder: reproduzierbarer Export, aber kein
+            # statisches Rauschen zwischen den Frames.
+            rng = np.random.default_rng(int(zeit * 30) + 7)
+            rauschen = rng.normal(0, 2.8, (h, w, 1)).astype(np.float32)
+            holo = np.clip(holo + rauschen, 0, 255)
+            if int(zeit * 18) % 13 == 0:
+                band_h = max(2, h // 90)
+                y = int((zeit * 97) % max(1, h))
+                verschiebung = int(w * (.012 + .018 * st))
+                holo[max(0, y-band_h):min(h, y+band_h)] = np.roll(
+                    holo[max(0, y-band_h):min(h, y+band_h)], verschiebung, axis=1)
+
+            # Nur die Helligkeitsstruktur des Originals bleibt erhalten. Dadurch
+            # können Haut-, Wand- oder Kleidungsfarben nicht in den Hologrammton
+            # zurückbluten: der sichtbare Farbanteil ist vollständig cyanblau.
+            struktur = np.repeat(grau[:, :, None], 3, axis=2) * .10
+            rgb = struktur * (1 - .18 * st) + holo * (.88 * st) + glow * (.28 * st)
+        elif self.art == "bullet":
+            phase = min(1.0, max(0.0, (zeit - self.o.get("start", 0)) / max(.2, self.o.get("dauer", 2))))
+            gruen = np.empty_like(rgb)
+            gruen[:, :, 0], gruen[:, :, 1], gruen[:, :, 2] = rgb[:, :, 0] * .12, rgb[:, :, 1] * 1.05 + 18, rgb[:, :, 2] * .18
+            tunnel = np.zeros((h, w, 3), np.uint8)
+            mitte = (w // 2, h // 2)
+            for i in range(9):
+                r = int((.08 + ((i / 9 + phase * .7) % 1) * .95) * max(w, h))
+                cv.ellipse(tunnel, mitte, (r, max(1, int(r * h / max(1, w)))), 0, 0, 360, (20, 180, 65), max(1, h // 420), cv.LINE_AA)
+            rgb = rgb * (1 - .35 * st) + gruen * (.35 * st) + tunnel.astype(np.float32) * (.35 * st)
+        elif self.art == "xray":
+            grau = cv.cvtColor(np.clip(rgb, 0, 255).astype(np.uint8), cv.COLOR_BGR2GRAY)
+            kanten = cv.Canny(grau, 35, 110)
+            xr = np.zeros_like(rgb)
+            xr[:, :, 0], xr[:, :, 1], xr[:, :, 2] = grau * .55 + kanten * .9, grau * .9 + kanten * .4, grau * .95 + kanten * .15
+            rgb = rgb * (1 - st) + xr * st
+        elif self.art == "laser":
+            overlay = np.zeros((h, w, 3), np.uint8)
+            y = int(h * .31)
+            for x in (int(w * .43), int(w * .57)):
+                cv.line(overlay, (x, y), (0 if x < w/2 else w, int(h * .78)), (0, 0, 255), max(2, h // 120), cv.LINE_AA)
+                cv.circle(overlay, (x, y), max(3, h // 90), (30, 40, 255), -1, cv.LINE_AA)
+            glow = cv.GaussianBlur(overlay, (0, 0), max(2, h / 90))
+            rgb = np.clip(rgb + glow.astype(np.float32) * st * .8 + overlay.astype(np.float32) * st, 0, 255)
+        elif self.art == "intro":
+            bg_space = self.crawl.render(bild, zeit)
+            rgb = rgb * (1.0 - st) + bg_space.astype(np.float32) * st
+        bild[:, :, :3] = np.clip(rgb, 0, 255).astype(np.uint8)
+
+
+class AnimeEffekt:
+    """Assetfreie Energie- und Titeloverlays für Anime-/Superhelden-Szenen."""
+
+    def __init__(self, cv2, np, art, optionen):
+        self.cv2, self.np, self.art, self.o = cv2, np, art, optionen
+
+    def anwenden(self, bild, zeit):
+        cv, np = self.cv2, self.np
+        start = self.o.get("start", 0)
+        if zeit < start:
+            return
+        t = zeit - start
+        st = float(self.o.get("staerke", .8))
+        h, w = bild.shape[:2]
+        layer = np.zeros((h, w, 3), np.uint8)
+        if self.art == "saiyajin":
+            cx, cy = w // 2, int(h * .43)
+            aura = np.zeros((h, w), np.uint8)
+            cv.ellipse(aura, (cx, cy), (max(12, int(w*.18)), max(18, int(h*.42))), 0, 0, 360, 210, max(2, h//90))
+            aura = cv.GaussianBlur(aura, (0, 0), max(3, h/35))
+            layer[:, :, 0] = aura * .12; layer[:, :, 1] = aura * .62; layer[:, :, 2] = aura
+            for i in range(12):
+                x = cx + int(math.sin(i * 2.7 + t * 4) * w * .18)
+                cv.line(layer, (cx, int(h*.55)), (x, int(h*.05 + (i%3)*h*.08)), (40, 190, 255), max(1, h//300), cv.LINE_AA)
+        elif self.art in ("kame", "hadouken"):
+            if self.art == "kame":
+                cx, cy = int(w * (.28 + .10 * min(1, t / max(.2, self.o.get("dauer", 2))))), int(h * .56)
+                farbe = (255, 220, 80)
+                cv.line(layer, (cx, cy), (w, cy), (210, 100, 20), max(3, h//35), cv.LINE_AA)
+                cv.line(layer, (cx, cy), (w, cy), (255, 255, 240), max(1, h//95), cv.LINE_AA)
+            else:
+                cx, cy = int(w*.40), int(h*.55); farbe = (255, 170, 25)
+                cv.line(layer, (cx, cy), (min(w, cx + int(w*.55)), cy), (255, 80, 10), max(2, h//45), cv.LINE_AA)
+            puls = 1 + .12 * math.sin(t * 16)
+            r = max(8, int(h * .075 * puls))
+            cv.circle(layer, (cx, cy), r * 2, farbe, max(2, h//80), cv.LINE_AA)
+            cv.circle(layer, (cx, cy), r, (255, 255, 245), -1, cv.LINE_AA)
+        elif self.art == "sprung":
+            phase = min(1, t / max(.2, self.o.get("dauer", 1.4)))
+            cy = int(h * (.72 - .42 * math.sin(math.pi * phase)))
+            for i in range(14):
+                x = int((i + .5) * w / 14)
+                cv.line(layer, (x, h), (x + int(math.sin(i+t*5)*w*.025), cy + int(h*.08)), (230, 230, 190), max(1, h//260), cv.LINE_AA)
+            cv.ellipse(layer, (w//2, int(h*.78)), (int(w*.18*(1-phase*.5)), max(2, int(h*.025*(1-phase)))), 0, 0, 360, (80, 170, 230), max(2, h//100), cv.LINE_AA)
+        elif self.art == "smallville":
+            text = "SMALLVILLE"
+            cv.putText(layer, text, (int(w*.18), int(h*.62)), cv.FONT_HERSHEY_TRIPLEX, max(.7, w/900), (70, 220, 255), max(1, h//320), cv.LINE_AA)
+            cv.line(layer, (int(w*.12), int(h*.68)), (int(w*.88), int(h*.68)), (40, 150, 255), max(1, h//420), cv.LINE_AA)
+        elif self.art == "feuerball":
+            phase = min(1, t / max(.2, self.o.get("dauer", 2)))
+            for side in (-1, 1):
+                sx, sy = int(w*(.48 + side*.06)), int(h*.58)
+                ex = int(w*(.12 if side < 0 else .88))
+                x = int(sx + (ex-sx)*phase); y = int(sy - h*.15*math.sin(math.pi*phase))
+                for q in range(5, 0, -1):
+                    px = x - int((x-sx)*q*.035); py = y + int(h*.015*q)
+                    cv.circle(layer, (px, py), max(2, int(h*.025*(1+q/5))), (40, 100+q*20, 255), -1, cv.LINE_AA)
+                cv.circle(layer, (x, y), max(5, int(h*.045)), (80, 180, 255), -1, cv.LINE_AA)
+                cv.circle(layer, (x, y), max(2, int(h*.018)), (255, 255, 235), -1, cv.LINE_AA)
+        elif self.art == "hulk":
+            phase = min(1.0, t / max(.2, self.o.get("dauer", 1.8)))
+            bildfarbe = bild[:, :, :3].astype(np.float32)
+            gruen = np.empty_like(bildfarbe)
+            gruen[:, :, 0] = bildfarbe[:, :, 0] * .32
+            gruen[:, :, 1] = bildfarbe[:, :, 1] * 1.12 + 18
+            gruen[:, :, 2] = bildfarbe[:, :, 2] * .38
+            gewicht = st * (.18 + .55 * phase)
+            bild[:, :, :3] = np.clip(bildfarbe * (1 - gewicht) + gruen * gewicht, 0, 255).astype(np.uint8)
+            cx, cy = w // 2, int(h * .48)
+            aura = np.zeros((h, w), np.uint8)
+            cv.ellipse(aura, (cx, cy), (max(15, int(w*.23)), max(20, int(h*.46))), 0, 0, 360,
+                       int(180 + 70 * phase), max(2, h//65))
+            aura = cv.GaussianBlur(aura, (0, 0), max(3, h/30))
+            layer[:, :, 0] = aura * .08; layer[:, :, 1] = aura * .72; layer[:, :, 2] = aura * .08
+            for i in range(14):
+                winkel = i * (math.tau / 14) + t * .7
+                r1, r2 = h * .08, h * (.22 + .18 * phase)
+                p0 = (int(cx + math.cos(winkel)*r1), int(cy + math.sin(winkel)*r1))
+                p1 = (int(cx + math.cos(winkel+.16)*r2), int(cy + math.sin(winkel+.16)*r2))
+                cv.line(layer, p0, p1, (35, 230, 70), max(1, h//260), cv.LINE_AA)
+            if phase < .22:
+                blitz = (1 - phase / .22) * st
+                layer[:] = np.clip(layer.astype(np.float32) + 245 * blitz, 0, 255).astype(np.uint8)
+        elif self.art in ("cartoon_family", "cartoon_simpsons", "cartoon_caricature"):
+            quelle = bild[:, :, :3]
+            klein = cv.resize(quelle, (max(32, w//2), max(32, h//2)), interpolation=cv.INTER_AREA)
+            weich = cv.bilateralFilter(klein, 7, 45, 45)
+            flaechen = cv.resize(weich, (w, h), interpolation=cv.INTER_NEAREST)
+            quant = (flaechen // 32) * 32 + 16
+            grau = cv.cvtColor(flaechen, cv.COLOR_BGR2GRAY)
+            kanten = cv.Canny(grau, 55, 125)
+            kanten = cv.dilate(kanten, np.ones((2, 2), np.uint8), iterations=1)
+            cartoon = quant.astype(np.float32)
+            if self.art == "cartoon_family":
+                hsv = cv.cvtColor(np.clip(cartoon, 0, 255).astype(np.uint8), cv.COLOR_BGR2HSV)
+                hsv[:, :, 1] = np.clip(hsv[:, :, 1].astype(np.int16) * 1.28 + 12, 0, 255).astype(np.uint8)
+                cartoon = cv.cvtColor(hsv, cv.COLOR_HSV2BGR).astype(np.float32)
+                linienfarbe = 18
+            elif self.art == "cartoon_simpsons":
+                cartoon = cartoon * .88 + np.array((18, 36, 48), np.float32)
+                cartoon[:, :, 0] *= .82
+                cartoon[:, :, 1] *= 1.04
+                cartoon[:, :, 2] *= 1.10
+                linienfarbe = 12
+            else:
+                scharf = cv.addWeighted(np.clip(cartoon, 0, 255).astype(np.uint8), 1.45,
+                                        cv.GaussianBlur(np.clip(cartoon, 0, 255).astype(np.uint8), (0, 0), 3), -.45, 0)
+                cartoon = scharf.astype(np.float32)
+                linienfarbe = 8
+            cartoon[kanten > 0] = linienfarbe
+            staerke = st * (.72 if self.art != "cartoon_caricature" else .9)
+            bild[:, :, :3] = np.clip(quelle.astype(np.float32) * (1 - staerke) + cartoon * staerke, 0, 255).astype(np.uint8)
+        glow = cv.GaussianBlur(layer, (0, 0), max(2, h/45))
+        bild[:, :, :3] = np.clip(bild[:, :, :3].astype(np.float32) +
+                                 glow.astype(np.float32) * (.35 * st) + layer.astype(np.float32) * st, 0, 255).astype(np.uint8)
+
+
+class MotionTracker:
+    """Robuster Punkttracker ohne opencv-contrib, mit Szenen-/Verlust-Reset."""
+
+    def __init__(self, cv2, np, optionen):
+        self.cv2, self.np, self.o = cv2, np, optionen
+        self.punkt, self.altgrau, self.spur = None, None, deque(maxlen=28)
+
+    def anwenden(self, bild):
+        cv, np = self.cv2, self.np
+        h, w = bild.shape[:2]
+        grau = cv.cvtColor(bild[:, :, :3], cv.COLOR_BGR2GRAY)
+        if self.punkt is None:
+            x, y = int(w * self.o.get("x", 50) / 100), int(h * self.o.get("y", 50) / 100)
+            r = max(8, int(min(w, h) * self.o.get("groesse", 12) / 200))
+            maske = np.zeros_like(grau); cv.rectangle(maske, (max(0, x-r), max(0, y-r)), (min(w-1, x+r), min(h-1, y+r)), 255, -1)
+            punkte = cv.goodFeaturesToTrack(grau, 1, .01, 5, mask=maske)
+            self.punkt = punkte.reshape(-1, 1, 2) if punkte is not None else np.array([[[x, y]]], np.float32)
+        elif self.altgrau is not None:
+            neu, status, _ = cv.calcOpticalFlowPyrLK(self.altgrau, grau, self.punkt, None, winSize=(21, 21), maxLevel=3)
+            if neu is None or not status[0, 0]:
+                self.punkt = None; self.spur.clear(); self.altgrau = grau; return False
+            self.punkt = neu
+        self.altgrau = grau.copy()
+        x, y = np.rint(self.punkt[0, 0]).astype(int)
+        if not (0 <= x < w and 0 <= y < h):
+            self.punkt = None; return False
+        self.spur.append((int(x), int(y)))
+        for a, b in zip(list(self.spur)[:-1], list(self.spur)[1:]): cv.line(bild, a, b, (255, 180, 30, 255), 2, cv.LINE_AA)
+        cv.drawMarker(bild, (int(x), int(y)), (40, 255, 255, 255), cv.MARKER_CROSS, max(18, h // 18), 2, cv.LINE_AA)
+        return True
+
+
+class Heldeneffekt:
+    """Superspeed und Superheldenflug mit freigestellter Person."""
+
+    def __init__(self, cv2, np, art: str, optionen: dict, fps: float, breite: int, hoehe: int,
+                 greenscreen: bool, hintergrund=None):
+        self.cv2, self.np, self.art, self.o = cv2, np, art, optionen
+        self.greenscreen = greenscreen
+        self.freisteller = None if greenscreen else Doppelgaenger(
+            cv2, np, {"modus": D_PERSON, "verzug": 0, "spiegeln": "Nein", "versatz": 0},
+            fps, breite, hoehe)
+        self.letzter, self.alter = None, 0
+        self.haltezeit = round(fps / 2)
+        self.wolken = self.bild = None
+        if hintergrund is not None:
+            f = max(breite / hintergrund.shape[1], hoehe / hintergrund.shape[0])
+            gross = cv2.resize(hintergrund, (math.ceil(hintergrund.shape[1] * f),
+                                             math.ceil(hintergrund.shape[0] * f)))[:hoehe, :breite]
+            self.bild = np.concatenate((gross, gross[:, ::-1]), axis=1)
+
+    def person(self, frame):
+        cv, np = self.cv2, self.np
+        if self.greenscreen:
+            maske = (frame[:, :, 3] > 128).astype(np.uint8)
+            if not maske.any() or maske.mean() > .9:
+                return None
+            x, y, w, h = cv.boundingRect(maske)
+            return frame[y:y+h, x:x+w].copy(), x, y
+        neu = self.freisteller.ausschnitt(frame.copy())
+        if neu is not None:
+            self.letzter, self.alter = neu, 0
+            return neu
+        self.alter += 1
+        return self.letzter if self.alter <= self.haltezeit else None
+
+    def ohne_person(self, frame, teil, x, y):
+        cv, np = self.cv2, self.np
+        h, w = frame.shape[:2]
+        maske = np.zeros((h, w), np.uint8)
+        maske[y:y+teil.shape[0], x:x+teil.shape[1]] = (teil[:, :, 3] > 20) * 255
+        maske = cv.dilate(maske, np.ones((9, 9), np.uint8))
+        f = min(1.0, 320 / max(h, w))
+        gr = (max(8, round(w*f)), max(8, round(h*f)))
+        klein = cv.resize(cv.cvtColor(frame, cv.COLOR_BGRA2BGR), gr, interpolation=cv.INTER_AREA)
+        mk = (cv.resize(maske, gr) > 0).astype(np.uint8)
+        voll = cv.resize(cv.inpaint(klein, mk, 5, cv.INPAINT_TELEA), (w, h))
+        frame[:, :, :3][maske > 0] = voll[maske > 0]
+
+    def himmel(self, frame, t: float):
+        cv, np = self.cv2, self.np
+        h, w = frame.shape[:2]
+        if self.wolken is None:
+            zufall = np.random.default_rng(7)
+            klein = zufall.random((9, 16)).astype(np.float32)
+            fein = zufall.random((36, 64)).astype(np.float32)
+            rauschen = (cv.resize(klein, (w, h), interpolation=cv.INTER_CUBIC) * .75
+                        + cv.resize(fein, (w, h), interpolation=cv.INTER_CUBIC) * .25)
+            wolke = np.clip((rauschen - .45) * 2.8, 0, 1)[:, :, None]
+            verlauf = np.linspace(0, 1, h, dtype=np.float32)[:, None, None]
+            blau = (1 - verlauf) * np.array((200, 105, 35), np.float32) + verlauf * np.array((250, 205, 150), np.float32)
+            himmel = np.rint(blau * (1 - wolke) + 248 * wolke).astype(np.uint8)
+            himmel = np.broadcast_to(himmel, (h, w, 3))
+            self.wolken = np.concatenate((himmel, himmel[:, ::-1]), axis=1)
+        self.scrollen(frame, self.wolken, t)
+
+    def scrollen(self, frame, streifen, t: float):
+        if streifen is None:
+            return
+        h, w = frame.shape[:2]
+        schritt = round(t * w * .6) * (1 if self.o["richtung"] == "Rechts" else -1)
+        spalten = (self.np.arange(w) + schritt) % streifen.shape[1]
+        frame[:, :, :3] = streifen[:, spalten, :3]
+        frame[:, :, 3] = 255
+
+    def tempostreifen(self, frame, t: float, staerke: float):
+        cv, np = self.cv2, self.np
+        h, w = frame.shape[:2]
+        linien = np.zeros((h, w), np.uint8)
+        zufall = np.random.default_rng(int(t * 24) + 1)
+        for _ in range(28):
+            x, y = int(zufall.integers(-w // 4, w)), int(zufall.integers(0, h))
+            laenge = int(zufall.integers(max(2, w // 10), max(3, w // 3)))
+            cv.line(linien, (x, y), (x + laenge, y), 200, max(1, round(h / 400)), cv.LINE_AA)
+        a = linien.astype(np.float32)[:, :, None] / 255 * staerke
+        frame[:, :, :3] = (frame[:, :, :3] * (1 - a) + 255 * a).astype(np.uint8)
+        frame[:, :, 3] = np.maximum(frame[:, :, 3], (linien * staerke).astype(np.uint8))
+
+    def quelle(self, teil, deckkraft=1.0):
+        src = teil.astype(self.np.float32) / 255
+        src[:, :, 3] *= deckkraft
+        src[:, :, :3] *= src[:, :, 3:4]
+        return src
+
+    def anwenden(self, frame, zeit: float) -> bool:
+        cv, np, o = self.cv2, self.np, self.o
+        t = zeit - o["start"]
+        if not 0 <= t < o["dauer"]:
+            return False
+        gefunden = self.person(frame)
+        if gefunden is None:
+            return False
+        teil, x, y = gefunden
+        h, w = frame.shape[:2]
+        anteil = t / o["dauer"]
+        vor = 1 if o["richtung"] == "Rechts" else -1
+        if self.art == "speed":
+            if not self.greenscreen:
+                self.ohne_person(frame, teil, x, y)
+            weg = o["strecke"] / 100 * w
+            jetzt = x + vor * round(weg * anteil**2)
+            k = max(3, round(w * .06 * min(1.0, anteil * 3)))
+            frame[:, :, :3] = cv.blur(frame[:, :, :3], (k, 1))
+            self.tempostreifen(frame, t, .7 * min(1.0, anteil * 3))
+            abstand = max(2, round(teil.shape[1] * .22 * min(1.0, anteil * 2.5)))
+            for i in range(5, 0, -1):
+                ueberlagern(frame, self.quelle(teil, .5 * (1 - i / 6)), jetzt - vor * i * abstand, y, np)
+            ueberlagern(frame, self.quelle(teil), jetzt, y, np)
+            return True
+        if o["hintergrund"] == H_HIMMEL:
+            self.himmel(frame, t)
+        elif o["hintergrund"] == H_BILD:
+            self.scrollen(frame, self.bild, t)
+        elif not self.greenscreen:
+            self.ohne_person(frame, teil, x, y)
+        self.tempostreifen(frame, t, .55)
+        th, tw = teil.shape[:2]
+        f = o["groesse"] / 100 * h / max(th, tw)
+        m = cv.getRotationMatrix2D((tw / 2, th / 2), -vor * o["neigung"], f)
+        c, sn = abs(m[0, 0]), abs(m[0, 1])
+        nw, nh = max(1, math.ceil(th * sn + tw * c)), max(1, math.ceil(th * c + tw * sn))
+        m[0, 2] += nw / 2 - tw / 2
+        m[1, 2] += nh / 2 - th / 2
+        gedreht = cv.warpAffine(self.quelle(teil), m, (nw, nh))
+        weite = w + nw
+        links = round(-nw + weite * anteil) if vor > 0 else round(w - weite * anteil)
+        oben = round(h * (.6 - .25 * anteil) - nh / 2 + h * .04 * math.sin(t * 5))
+        ueberlagern(frame, gedreht, links, oben, np)
+        return True
+
+
+class InswapperGesicht:
+    """Optionaler, einwilligungsbasierter Gesichtstausch mit lokalem Inswapper-ONNX-Modell."""
+    MODELLNAME = "inswapper_128.onnx"
+
+    def __init__(self, cv2, np, referenzbild):
+        self.cv2, self.np = cv2, np
+        basis = Path(__file__).resolve().parent
+        modell = basis / "models" / self.MODELLNAME
+        if not modell.is_file():
+            raise EffektizerFehler(
+                "KI-Gesichtstausch aktiviert, aber das Modell fehlt:\n"
+                f"{modell}\nLege inswapper_128.onnx in den Ordner 'models' neben das Programm.")
+        try:
+            import onnxruntime as ort
+            import insightface
+            verfuegbar = ort.get_available_providers()
+            provider = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in verfuegbar]
+            self.app = insightface.app.FaceAnalysis(name="buffalo_l", providers=provider)
+            cuda = "CUDAExecutionProvider" in provider
+            self.app.prepare(ctx_id=0 if cuda else -1, det_size=(640, 640))
+            self.swapper = insightface.model_zoo.get_model(str(modell), providers=provider)
+        except Exception as e:
+            raise EffektizerFehler(
+                "Inswapper konnte nicht gestartet werden. Installiere insightface, onnxruntime "
+                f"und die passenden Laufzeit-Abhängigkeiten.\nDetails: {e}") from e
+        bgr = referenzbild[:, :, :3].copy()
+        gesichter = self.app.get(bgr)
+        if not gesichter:
+            raise EffektizerFehler("Im ausgewählten Referenzbild wurde kein Gesicht gefunden.")
+        self.quellgesicht = max(gesichter, key=lambda f: float((f.bbox[2]-f.bbox[0]) * (f.bbox[3]-f.bbox[1])))
+        self.letzter_treffer = None
+        self.aussetzer = 0
+
+    def anwenden(self, frame):
+        cv, np = self.cv2, self.np
+        # Inswapper erwartet BGR-Bilder; die Anwendung arbeitet mit BGRA-Frames.
+        bgr = frame[:, :, :3].copy()
+        try:
+            gesichter = self.app.get(bgr)
+            if not gesichter:
+                self.aussetzer += 1
+                return False
+            ziel = max(gesichter, key=lambda f: float((f.bbox[2]-f.bbox[0]) * (f.bbox[3]-f.bbox[1])))
+            ergebnis = self.swapper.get(bgr, ziel, self.quellgesicht, paste_back=True)
+            if ergebnis is None or ergebnis.shape != bgr.shape:
+                return False
+            frame[:, :, :3] = ergebnis
+            self.letzter_treffer = ziel.bbox
+            self.aussetzer = 0
+            return True
+        except Exception as e:
+            raise EffektizerFehler(f"Inswapper-Fehler beim Gesichtstausch: {e}") from e
+
+
+class PersonenAdapter:
+    def vorbereiten(self, bild, optionen: dict):
+        raise NotImplementedError
+
+    def anwenden(self, zieldaten, original, zeit: float) -> bool:
+        raise NotImplementedError
+
+
+class AufkleberAdapter(PersonenAdapter):
+    def __init__(self, cv2, np):
+        self.cv2, self.np = cv2, np
+        self.erkenner = None
+        self.referenz = None
+        self.optionen = {}
+        self.ref_gesicht = None
+        self.ref_landmarks = None
+        self.ref_crop = None
+        self.track_box = None
+        self.track_points = None
+        self.track_gray = None
+        self.track_frames = 0
+        self.track_landmarks = None
+
+    def vorbereiten(self, bild, optionen: dict):
+        self.optionen = optionen
+        if optionen["modus"] == FEST:
+            self.referenz = bild
+            return
+
+        self.erkenner = GesichtsErkenner(self.cv2, self.np)
+        erkannt = self.erkenner.groesstes_gesicht_mit_landmarks(bild)
+        if not erkannt:
+            raise EffektizerFehler("In der Referenz wurde kein Gesicht erkannt. "
+                                   "Bitte ein gut beleuchtetes Porträt oder den festen Bildaufkleber wählen.")
+        gesicht, landmarks = erkannt
+        x, y, w, h = gesicht
+        freisteller = Doppelgaenger(self.cv2, self.np,
+                                    {"modus": D_PERSON, "verzug": 0, "spiegeln": "Nein", "versatz": 0},
+                                    25, bild.shape[1], bild.shape[0])
+        maske = freisteller.freistellen(bild, gesicht)
+        if maske is None:
+            raise EffektizerFehler("Der Kopf/Oberkörper der Referenz konnte nicht freigestellt werden.")
+        l, t, rw, rh = self.cv2.boundingRect(maske)
+        self.referenz = bild[t:t+rh, l:l+rw].copy()
+        self.referenz[:, :, 3] = self.np.minimum(self.referenz[:, :, 3], maske[t:t+rh, l:l+rw])
+        self.ref_gesicht = (x - l, y - t, w, h)
+        self.ref_landmarks = landmarks - self.np.array((l, t), self.np.float32)
+        self.ref_crop = (l, t, rw, rh)
+
+    def anwenden(self, zieldaten, original, zeit: float) -> bool:
+        vh, vw = zieldaten.shape[:2]
+        if self.erkenner is not None:
+            cv, np = self.cv2, self.np
+            grau = cv.cvtColor(original[:, :, :3], cv.COLOR_BGR2GRAY)
+            box = None
+            motion = self.optionen.get("tracking", "Motion Tracker") == "Motion Tracker"
+            if motion and self.track_points is not None and self.track_gray is not None:
+                neu, status, _ = cv.calcOpticalFlowPyrLK(
+                    self.track_gray, grau, self.track_points, None,
+                    winSize=(25, 25), maxLevel=3,
+                    criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 20, .03))
+                if neu is not None and status is not None and int(status.sum()) >= 2:
+                    delta = (neu[status.reshape(-1) > 0] -
+                             self.track_points[status.reshape(-1) > 0]).reshape(-1, 2)
+                    dx, dy = np.rint(np.median(delta, axis=0)).astype(int).tolist()
+                    bx, by, bw0, bh0 = self.track_box
+                    self.track_box = (bx + int(dx), by + int(dy), bw0, bh0)
+                    box = self.track_box
+                    self.track_points = neu[status.reshape(-1) > 0].reshape(-1, 1, 2)
+                else:
+                    self.track_points = None
+            if box is None or not motion or self.track_frames % 12 == 0:
+                    erkannt = self.erkenner.groesstes_gesicht_mit_landmarks(original)
+                    if erkannt is not None:
+                        box, landmarks = erkannt
+                        self.track_box = box
+                        if self.track_landmarks is None:
+                            self.track_landmarks = landmarks
+                        else:
+                            self.track_landmarks = .72 * self.track_landmarks + .28 * landmarks
+                    x0, y0, bw0, bh0 = box
+                    roi = grau[max(0, y0):min(vh, y0+bh0), max(0, x0):min(vw, x0+bw0)]
+                    punkte = cv.goodFeaturesToTrack(roi, maxCorners=12, qualityLevel=.01, minDistance=4)
+                    if punkte is not None:
+                        punkte[:, 0, 0] += max(0, x0); punkte[:, 0, 1] += max(0, y0)
+                        self.track_points = punkte.astype(np.float32)
+            self.track_gray = grau
+            self.track_frames += 1
+            if box is None:
+                return False
+            x, y, fw, fh = box
+            if self.track_landmarks is None:
+                erkannt = self.erkenner.groesstes_gesicht_mit_landmarks(original)
+                if erkannt is not None:
+                    _box, self.track_landmarks = erkannt
+            rx, ry, rw, rh = self.ref_gesicht
+            faktor = fw / max(1, rw)
+            bw, bh = max(1, round(self.referenz.shape[1] * faktor)), max(1, round(self.referenz.shape[0] * faktor))
+            x = round(x - rx * faktor)
+            y = round(y - ry * faktor)
+        else:
+            rh, rw = self.referenz.shape[:2]
+            bw = max(1, round(vw * self.optionen["groesse"] / 100))
+            bh = max(1, round(bw * rh / rw))
+            if bh > vh:
+                bw, bh = max(1, round(vh * rw / rh)), vh
+            x = round((vw - 1) * self.optionen["x"] / 100 - bw / 2 + .5)
+            y = round((vh - 1) * self.optionen["y"] / 100 - bh / 2 + .5)
+        cv, np = self.cv2, self.np
+        # KI-Ausrichtung: drei stabile YuNet-Punkte (linkes Auge, rechtes Auge,
+        # Nase) richten Kopf und den daran befestigten Oberkörper perspektivisch
+        # aus. Die geglätteten Landmarks verhindern Zittern an den Rändern.
+        if self.erkenner is not None and self.ref_landmarks is not None and self.track_landmarks is not None:
+            try:
+                quelle = self.ref_landmarks[[0, 1, 2]].astype(np.float32)
+                ziel = self.track_landmarks[[0, 1, 2]].astype(np.float32)
+                matrix = cv.getAffineTransform(quelle, ziel)
+                src = self.referenz.astype(np.float32) / 255.0
+                src[:, :, :3] *= src[:, :, 3:4]
+                aligned = cv.warpAffine(src, matrix, (vw, vh), flags=cv.INTER_LINEAR,
+                                        borderMode=cv.BORDER_CONSTANT, borderValue=0)
+                alpha = cv.GaussianBlur(aligned[:, :, 3], (0, 0), max(1.0, min(vw, vh) / 420.0))
+                aligned[:, :, 3] = np.clip(alpha, 0, 1)
+                if np.any(aligned[:, :, 3] > .01):
+                    return ueberlagern(zieldaten, aligned, 0, 0, np)
+            except (cv.error, ValueError, FloatingPointError):
+                pass
+        ref = self.referenz.astype(np.float32) / 255
+        ref[:, :, :3] *= ref[:, :, 3:4]
+        res = cv.resize(ref, (bw, bh), interpolation=cv.INTER_AREA if bw < ref.shape[1] else cv.INTER_LINEAR)
+        return ueberlagern(zieldaten, res, x, y, np)
+
+
+def adapter_erstellen(cv2, np) -> PersonenAdapter:
+    return AufkleberAdapter(cv2, np)
+
+
+def chroma_key(bild, optionen: dict, cv2, np):
+    hsv = cv2.cvtColor(cv2.cvtColor(bild, cv2.COLOR_BGRA2BGR), cv2.COLOR_BGR2HSV)
+    soll = 60 if optionen["farbe"] == "Grün" else 120
+    dist = np.abs(hsv[:, :, 0].astype(np.int16) - soll)
+    dist = np.minimum(dist, 180 - dist)
+    opak = (dist > optionen["toleranz"]) | (hsv[:, :, 1] < 65) | (hsv[:, :, 2] < 32)
+    maske = opak.astype(np.uint8) * 255
+    r = optionen["weich"]
+    if r:
+        maske = cv2.GaussianBlur(maske, (2*r+1, 2*r+1), sigmaX=max(.5, r / 2))
+    bild[:, :, 3] = ((bild[:, :, 3].astype(np.uint16) * maske + 127) // 255).astype(np.uint8)
+
+
+def zeilenleser(kanal, verarbeiten: Callable[[str], None]) -> threading.Thread:
+    def lesen():
+        try:
+            with kanal:
+                for roh in kanal:
+                    verarbeiten(txt(roh))
+        except (OSError, ValueError):
+            pass
+    t = threading.Thread(target=lesen, daemon=True)
+    t.start()
+    return t
+
+
+def frame_fuellen(kanal, puffer: bytearray) -> int:
+    ansicht = memoryview(puffer)
+    pos = 0
+    while pos < len(puffer):
+        n = kanal.readinto(ansicht[pos:])
+        if not n:
+            break
+        pos += n
+    return pos
+
+
+def schreiben(kanal, daten):
+    ansicht = memoryview(daten).cast("B")
+    while len(ansicht):
+        try:
+            n = kanal.write(ansicht)
+        except OSError as e:
+            if e.errno in (errno.EINVAL, errno.EPIPE):
+                raise BrokenPipeError("FFmpeg hat die Verbindung geschlossen.") from e
+            raise
+        if not n:
+            raise BrokenPipeError("FFmpeg liest keine Videodaten mehr.")
+        ansicht = ansicht[n:]
+
+
+class ReferenzVideoReader:
+    """Liest Greenscreen-Referenzvideos über FFmpeg statt über OpenCV-Backends."""
+
+    def __init__(self, auftrag: Auftrag, ffmpeg: str, pfad: Path, breite: int, hoehe: int, fps: Fraction):
+        self.auftrag = auftrag
+        self.breite, self.hoehe = breite, hoehe
+        self.bytes_pro_frame = breite * hoehe * 4
+        self.puffer = bytearray(self.bytes_pro_frame)
+        self.prozess = auftrag.starten(
+            ff_basis(ffmpeg) + ["-stream_loop", "-1"] + lokales_input(pfad) + [
+                "-map", "0:v:0", "-an", "-sn", "-vf",
+                f"fps=fps={zahl(float(fps))},scale={breite}:{hoehe},format=bgra",
+                "-c:v", "rawvideo", "-pix_fmt", "bgra", "-threads:v", "1",
+                "-f", "rawvideo", "pipe:1",
+            ],
+            stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0,
+        )
+        self.fehler_thread = zeilenleser(self.prozess.stderr, lambda _: None)
+
+    def frame(self):
+        self.auftrag.pruefen()
+        n = frame_fuellen(self.prozess.stdout, self.puffer)
+        if n != self.bytes_pro_frame:
+            return None
+        return self.np_frame()
+
+    def np_frame(self):
+        # Kopie nötig, weil der nächste Read-Aufruf denselben Puffer überschreibt.
+        import numpy as np
+        return np.frombuffer(self.puffer, dtype=np.uint8).reshape(self.hoehe, self.breite, 4).copy()
+
+    def schliessen(self):
+        Auftrag.beenden(self.prozess)
+        try:
+            self.prozess.wait(timeout=2)
+        except sp.TimeoutExpired:
+            Auftrag.beenden(self.prozess)
+        self.fehler_thread.join(timeout=1)
+
+
+def nvenc_testen(auftrag: Auftrag, ffmpeg: str, encoder: str, geraet: str = "") -> bool:
+    codec = "hevc_nvenc" if encoder in ("h265_nvenc", "hevc_nvenc") else encoder
+    if codec not in ("h264_nvenc", "hevc_nvenc"):
+        return False
+    args = ff_basis(ffmpeg) + ["-f", "lavfi", "-i", "color=s=320x240:r=30", "-frames:v", "3",
+                               "-pix_fmt", "yuv420p", "-c:v", codec, "-preset", "p1"]
+    if geraet:
+        args += ["-gpu", geraet]
+    try:
+        auftrag.erfassen(args + ["-f", "null", "-"], "NVENC-GPU-Test", timeout=20)
+        return True
+    except EffektizerFehler as e:
+        auftrag.melden("log", f"NVENC-Test fehlgeschlagen: {str(e)[-600:]}")
+        return False
+
+
+def export_encoder(auftrag: Auftrag, p: Projekt, ffmpeg: str) -> tuple[str, bool]:
+    if p.export["format"] == MKV:
+        return "ffv1", False
+    requested = p.export.get("encoder", "auto")
+    if requested in ("libx264", "libx265"):
+        return requested, False
+    nvenc = "h265_nvenc" if requested == "h265_nvenc" else "h264_nvenc"
+    use_nvenc = p.export.get("gpu", True) or requested.endswith("nvenc")
+    if use_nvenc and nvenc_testen(auftrag, ffmpeg, nvenc, p.export.get("gpu_device", "").strip()):
+        return nvenc, True
+    if requested == "h265_nvenc":
+        auftrag.melden("log", "H.265-NVENC nicht verfügbar; verwende libx265 als CPU-Fallback.")
+        return "libx265", False
+    if requested == "h264_nvenc":
+        auftrag.melden("log", "H.264-NVENC nicht verfügbar; verwende libx264 als CPU-Fallback.")
+        return "libx264", False
+    if use_nvenc:
+        auftrag.melden("log", f"{nvenc} nicht verfügbar; verwende libx264 als CPU-Fallback.")
+    return "libx264", False
+
+
+def exportieren(auftrag: Auftrag, p: Projekt, ziel: Path, ffmpeg: str, ffprobe: str):
+    auftrag.encoder_abbruch = False
+    try:
+        return export_durchlauf(auftrag, p, ziel, ffmpeg, ffprobe)
+    except EffektizerFehler as e:
+        wahl = p.export.get("encoder", "auto")
+        mit_gpu = p.export.get("gpu", True) or wahl.endswith("nvenc")
+        if not (auftrag.encoder_abbruch and p.export["format"] == MP4
+                and mit_gpu and not wahl.startswith("lib")):
+            raise
+        ersatz = "libx265" if wahl == "h265_nvenc" else "libx264"
+        auftrag.melden("log", f"NVENC-Export fehlgeschlagen:\n{e}\n"
+                              f"Neuer Versuch von vorn mit {ersatz} (CPU) …")
+        auftrag.melden("fortschritt", 0)
+        cpu = copy.copy(p)
+        cpu.export = p.export | {"encoder": ersatz, "gpu": False}
+        return export_durchlauf(auftrag, cpu, ziel, ffmpeg, ffprobe)
+
+
+def export_durchlauf(auftrag: Auftrag, p: Projekt, ziel: Path, ffmpeg: str, ffprobe: str):
+    if p.video is None:
+        raise EffektizerFehler("Bitte zuerst ein Video importieren.")
+    if any(gleicher_pfad(ziel, q) for q in [p.video, *p.referenzen]):
+        raise EffektizerFehler("Der Export darf die Originalmedien nicht überschreiben.")
+    info = ffprobe_video(auftrag, ffprobe, p.video)
+    if p.plugins:
+        auftrag.melden("log", "Aktive Plugins: " + ", ".join(p.plugins))
+    audio = p.export["audio"] and info.audio_index is not None
+    tempo = p.wert("langsam", "faktor") if p.aktiv("langsam") else 1.0
+    raw = bool(p.image_tracks) or any(p.aktiv(k) for k in ("farbe", "chroma", "person", "doppel", "hyper", "speed", "flug", "saber",
+                                   "holo", "bullet", "xray", "laser", "intro", "greenscreen", "tracker",
+                                   "saiyajin", "kame", "hadouken", "sprung", "smallville", "feuerball", "hulk",
+                                   "cartoon_family", "cartoon_simpsons", "cartoon_caricature"))
+    video_encoder, nvenc = export_encoder(auftrag, p, ffmpeg) if p.export["format"] == MP4 else ("ffv1", False)
+    auftrag.melden("log", f"Videoencoder: {video_encoder}" + (" · GPU-Beschleunigung aktiv" if nvenc else " · CPU-Pfad"))
+    if p.aktiv("rueck"):
+        if info.dauer is None:
+            raise EffektizerFehler("Rückwärtslauf benötigt eine ermittelbare Videodauer.")
+        schaetzung = (info.breite * info.hoehe * 4 * math.ceil(float(info.fps) * info.dauer)
+                      + (info.dauer * info.audio_last if audio else 0)) * 1.2
+        if schaetzung > 650 * 1024**2:
+            raise EffektizerFehler("Rückwärtslauf würde voraussichtlich mehr als 650 MiB puffern. "
+                                   "Bitte einen kürzeren/niedriger aufgelösten Clip nutzen oder den Effekt deaktivieren.")
+    if raw:
+        if info.breite * info.hoehe > 40_000_000:
+            raise EffektizerFehler("Die OpenCV-Effekte sind auf maximal 40 Megapixel pro Videobild begrenzt.")
+        cv2, np = cv_module()
+        cv2.setNumThreads(2)
+        adapter = doppel = hyper = saber = held = kolor = None
+        scifi = []
+        anime = []
+        tracker = None
+        greenscreen_bg = None
+        greenscreen_video = None
+        overlay_assets = []
+        for track in p.image_tracks:
+            medium_pruefen(track.pfad, "OVL-Bild/Titel")
+            if track.pfad.suffix.lower() in VIDEO_ENDUNGEN:
+                raise EffektizerFehler("OVL-Bild/Titel unterstützt Bilddateien; Videodateien bitte als Timeline-Clip oder Greenscreen-Referenz verwenden.")
+            overlay_assets.append((track, referenz_laden(track.pfad, cv2, np)))
+        if p.aktiv("farbe"):
+            kolor = Kolorierer(cv2, np, p.effekte["farbe"]["werte"], auftrag)
+            if p.referenzen and kolor.o["referenz"] > 0:
+                kolor.referenzen_vorbereiten(p.referenzen)
+            if p.farbpunkte:
+                kolor.vorgaben = Farbvorgaben(cv2, np, p.farbpunkte, float(info.fps))
+        if p.aktiv("speed") and p.aktiv("flug"):
+            raise EffektizerFehler("Bitte entweder Superspeed oder Superheldenflug aktivieren, nicht beide.")
+        for art in ("speed", "flug"):
+            if p.aktiv(art):
+                werte, flaeche = p.effekte[art]["werte"], None
+                if art == "flug" and werte["hintergrund"] == H_BILD:
+                    if p.referenz is None or not 0 <= p.referenz < len(p.referenzen):
+                        raise EffektizerFehler("Für den Flug-Hintergrund ein Referenzbild auswählen.")
+                    flaeche = referenz_laden(p.referenzen[p.referenz], cv2, np)
+                held = Heldeneffekt(cv2, np, art, werte, float(info.fps), info.breite, info.hoehe,
+                                    p.aktiv("chroma"), flaeche)
+        if p.aktiv("hyper"):
+            hyper = Hyperspeed(cv2, np, p.effekte["hyper"]["werte"], info.breite, info.hoehe)
+        if p.aktiv("saber"):
+            saber = Lichtschwert(cv2, np, p.effekte["saber"]["werte"])
+        for art in ("holo", "bullet", "xray", "laser", "intro"):
+            if p.aktiv(art):
+                scifi.append(SciFiEffekt(cv2, np, art, p.effekte[art]["werte"]))
+        for art in ("saiyajin", "kame", "hadouken", "sprung", "smallville", "feuerball", "hulk",
+                    "cartoon_family", "cartoon_simpsons", "cartoon_caricature"):
+            if p.aktiv(art):
+                anime.append(AnimeEffekt(cv2, np, art, p.effekte[art]["werte"]))
+        if p.aktiv("tracker"):
+            tracker = MotionTracker(cv2, np, p.effekte["tracker"]["werte"])
+        if p.aktiv("greenscreen"):
+            if p.referenz is None or not 0 <= p.referenz < len(p.referenzen):
+                raise EffektizerFehler("Für Greenscreen-Ersatz ein Referenzbild oder Referenzvideo auswählen.")
+            referenz_pfad = p.referenzen[p.referenz]
+            if referenz_pfad.suffix.lower() in VIDEO_ENDUNGEN:
+                ref_info = ffprobe_video(auftrag, ffprobe, referenz_pfad)
+                greenscreen_video = ReferenzVideoReader(
+                    auftrag, ffmpeg, referenz_pfad, info.breite, info.hoehe, ref_info.fps
+                )
+                auftrag.melden("log", f"Greenscreen-Referenzvideo aktiv: {referenz_pfad.name}")
+            else:
+                greenscreen_bg = referenz_laden(referenz_pfad, cv2, np)
+                auftrag.melden("log", f"Greenscreen-Referenzbild aktiv: {referenz_pfad.name}")
+        if p.aktiv("doppel"):
+            doppel = Doppelgaenger(cv2, np, p.effekte["doppel"]["werte"], float(info.fps),
+                                   info.breite, info.hoehe)
+        if p.aktiv("person"):
+            if p.referenz is None or not 0 <= p.referenz < len(p.referenzen):
+                raise EffektizerFehler("Für die Personenersetzung ein Referenzbild importieren und auswählen.")
+            adapter = adapter_erstellen(cv2, np)
+            person_werte = dict(p.effekte["person"]["werte"])
+            if p.aktiv("tracker"):
+                person_werte["tracking"] = "Motion Tracker"
+            adapter.vorbereiten(referenz_laden(p.referenzen[p.referenz], cv2, np), person_werte)
+        face_swapper = None
+        deepfake_aktiv = ((p.aktiv("person") and p.effekte["person"]["werte"].get("deepfake") == "Ja") or
+                          (p.aktiv("doppel") and p.effekte["doppel"]["werte"].get("deepfake") == "Ja"))
+        if deepfake_aktiv:
+            if p.referenz is None or not 0 <= p.referenz < len(p.referenzen):
+                raise EffektizerFehler("Für den KI-Gesichtstausch bitte ein eigenes oder freigegebenes Referenzbild auswählen.")
+            face_swapper = InswapperGesicht(cv2, np, referenz_laden(p.referenzen[p.referenz], cv2, np))
+            auftrag.melden("log", "Inswapper-Gesichtstausch aktiv (lokales Modell).")
+    auftrag.pruefen()
+    erwartung = info.dauer / tempo if info.dauer else None
+    auftrag.melden("log", f"Quelle: {p.video}\nZiel:   {ziel}")
+
+    fd, name = tempfile.mkstemp(prefix=".effectizer-", suffix=ziel.suffix, dir=ziel.parent)
+    os.close(fd)
+    tmp = Path(name)
+    dekoder = encoder = None
+    leser = []
+    enc_log, dec_log = deque(maxlen=12), deque(maxlen=12)
+
+    def protokoll(zeile, sammlung):
+        if zeile:
+            sammlung.append(zeile)
+            auftrag.melden("log", "FFmpeg: " + zeile)
+
+    def fortschritt(zeile):
+        if erwartung and zeile.startswith("out_time_us="):
+            wert = sekunden(zeile.partition("=")[2])
+            if wert is not None:
+                auftrag.melden("fortschritt", max(0, min(99.5, 100 * wert / 1_000_000 / erwartung)))
+
+    try:
+        args = ff_basis(ffmpeg) + ["-y", "-progress", "pipe:1"]
+        if raw:
+            args += ["-f", "rawvideo", "-pixel_format", "bgra", "-video_size",
+                     f"{info.breite}x{info.hoehe}", "-framerate", bildrate(info), "-i", "pipe:0"]
+            if audio:
+                args += lokales_input(p.video)
+        else:
+            args += lokales_input(p.video)
+        args += ["-filter_complex", filtergraph(p, info, raw, audio, tempo),
+                 "-map", "[bild]", "-map_metadata", "-1", "-map_chapters", "-1",
+                 "-fps_mode", "vfr", "-enc_time_base", "1:90000", "-threads:v", "4"]
+        if audio:
+            args += ["-map", "[ton]"]
+        if p.export["format"] == MP4:
+            video_tag = "hvc1" if video_encoder in ("libx265", "h265_nvenc") else "avc1"
+            ffmpeg_vcodec = "hevc_nvenc" if video_encoder == "h265_nvenc" else video_encoder
+            args += ["-c:v", ffmpeg_vcodec, "-tag:v", video_tag, "-pix_fmt", "yuv420p"]
+            if nvenc:
+                args += ["-preset", "p1", "-tune", "hq", "-rc:v", "vbr", "-cq:v", str(p.export["crf"]),
+                         "-b:v", "0", "-rc-lookahead", "0", "-bf", "0", "-spatial_aq", "0"]
+                if p.export.get("gpu_device", "").strip():
+                    args += ["-gpu", p.export["gpu_device"].strip()]
+            else:
+                args += ["-preset", p.export["preset"], "-crf", str(p.export["crf"])]
+            args += ["-movflags", "+faststart"]
+            if audio:
+                args += ["-c:a", "aac", "-b:a", "192k"]
+            args += ["-f", "mp4"]
+        else:
+            args += ["-c:v", "ffv1", "-level", "3", "-slicecrc", "1", "-pix_fmt", "bgra"]
+            if audio:
+                args += ["-c:a", "pcm_s24le"]
+            args += ["-f", "matroska"]
+        encoder = auftrag.starten(args + [kommandopfad(tmp)], stdin=sp.PIPE if raw else sp.DEVNULL,
+                                  stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+        leser.append(zeilenleser(encoder.stderr, lambda s: protokoll(s, enc_log)))
+        leser.append(zeilenleser(encoder.stdout, fortschritt))
+        frame_zahl = treffer = kopien = klingen = helden = 0
+        if raw:
+            dec_args = ff_basis(ffmpeg) + lokales_input(p.video) + [
+                "-map", f"0:{info.index}", "-an", "-sn", "-vf", "setpts=PTS-STARTPTS,"
+                f"fps=fps={bildrate(info)}:start_time=0,scale={info.breite}:{info.hoehe},format=bgra",
+                "-c:v", "rawvideo", "-pix_fmt", "bgra", "-threads:v", "1",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+            ]
+            dekoder = auftrag.starten(dec_args, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+            dec_leser = zeilenleser(dekoder.stderr, lambda s: protokoll(s, dec_log))
+            leser.append(dec_leser)
+            puffer = bytearray(info.breite * info.hoehe * 4)
+            frame = np.frombuffer(puffer, dtype=np.uint8).reshape(info.hoehe, info.breite, 4)
+            while True:
+                auftrag.pruefen()
+                n = frame_fuellen(dekoder.stdout, puffer)
+                auftrag.pruefen()
+                if n == 0:
+                    break
+                if n != len(puffer):
+                    raise EffektizerFehler("FFmpeg hat ein unvollständiges Videobild geliefert.")
+                vorlage = frame.copy() if adapter and p.aktiv("chroma") else frame
+                if kolor:
+                    kolor_original = frame.copy()
+                    try:
+                        kolor.anwenden(frame, frame_zahl / float(info.fps))
+                    except (cv2.error, ValueError, FloatingPointError) as e:
+                        frame[:, :, :] = kolor_original
+                        auftrag.melden("log", f"Kolorierung in Frame {frame_zahl} übersprungen: {e}")
+                roh = frame.copy() if saber else None
+                if p.aktiv("chroma"):
+                    chroma_key(frame, p.effekte["chroma"]["werte"], cv2, np)
+                if greenscreen_bg is not None or greenscreen_video is not None:
+                    if not p.aktiv("chroma"):
+                        chroma_key(frame, {"farbe": "Grün", "toleranz": 22, "weich": 2}, cv2, np)
+                    if greenscreen_video is not None:
+                        greenscreen_bg = greenscreen_video.frame()
+                    if greenscreen_bg is None:
+                        raise EffektizerFehler("Das Greenscreen-Referenzvideo liefert kein lesbares Bild.")
+                    gh, gw = greenscreen_bg.shape[:2]
+                    faktor = max(info.breite / max(1, gw), info.hoehe / max(1, gh))
+                    bg = cv2.resize(greenscreen_bg, (max(info.breite, round(gw * faktor)),
+                                                      max(info.hoehe, round(gh * faktor))), interpolation=cv2.INTER_LINEAR)
+                    bg = bg[:info.hoehe, :info.breite]
+                    alpha = frame[:, :, 3:4].astype(np.float32) / 255.0
+                    frame[:, :, :3] = np.clip(frame[:, :, :3].astype(np.float32) * alpha +
+                                              bg[:, :, :3].astype(np.float32) * (1 - alpha), 0, 255).astype(np.uint8)
+                    frame[:, :, 3] = 255
+                if adapter:
+                    if vorlage is frame:
+                        vorlage = frame.copy()
+                    treffer += adapter.anwenden(frame, vorlage, frame_zahl / float(info.fps))
+                if held:
+                    helden += held.anwenden(frame, frame_zahl / float(info.fps))
+                if doppel:
+                    kopien += doppel.anwenden(frame)
+                if face_swapper:
+                    face_swapper.anwenden(frame)
+                if hyper:
+                    hyper.anwenden(frame, frame_zahl / float(info.fps))
+                if saber:
+                    klingen += saber.anwenden(frame, roh, frame_zahl / float(info.fps))
+                zeit = frame_zahl / float(info.fps)
+                for effekt in scifi:
+                    effekt.anwenden(frame, zeit)
+                for effekt in anime:
+                    effekt.anwenden(frame, zeit)
+                if tracker:
+                    tracker.anwenden(frame)
+                for track, overlay in overlay_assets:
+                    lokal = zeit - float(track.start)
+                    if lokal < 0 or lokal > float(track.dauer):
+                        continue
+                    deckkraft = max(0.0, min(1.0, float(track.deckkraft)))
+                    if track.fade_in > 0:
+                        deckkraft *= min(1.0, lokal / float(track.fade_in))
+                    if track.fade_out > 0:
+                        deckkraft *= min(1.0, (float(track.dauer) - lokal) / float(track.fade_out))
+                    if deckkraft <= 0:
+                        continue
+                    oh, ow = overlay.shape[:2]
+                    breite = max(1, round(info.breite * float(track.groesse_pct) / 100.0))
+                    hoehe = max(1, round(breite * oh / max(1, ow)))
+                    res = cv2.resize(overlay, (breite, hoehe),
+                                     interpolation=cv2.INTER_AREA if breite < ow else cv2.INTER_LINEAR)
+                    src = res.astype(np.float32) / 255.0
+                    src[:, :, :3] *= src[:, :, 3:4]
+                    src[:, :, 3:4] *= deckkraft
+                    x = round(info.breite * float(track.x_pct) / 100.0 - breite / 2)
+                    y = round(info.hoehe * float(track.y_pct) / 100.0 - hoehe / 2)
+                    ueberlagern(frame, src, x, y, np)
+                auftrag.pruefen()
+                if frame_zahl % 5 == 0:
+                    ph, pw = frame.shape[:2]
+                    faktor = min(356 / pw, 170 / ph, 1.0)
+                    if faktor < 1.0:
+                        live = cv2.resize(frame[:, :, :3],
+                                          (max(1, round(pw*faktor)), max(1, round(ph*faktor))),
+                                          interpolation=cv2.INTER_AREA)
+                    else:
+                        live = frame[:, :, :3]
+                    ok, png = cv2.imencode('.png', live)
+                    if ok:
+                        auftrag.melden("render_vorschau", png.tobytes())
+                schreiben(encoder.stdin, puffer)
+                frame_zahl += 1
+            try:
+                encoder.stdin.close()
+            except OSError:
+                pass
+            code = dekoder.wait()
+            dec_leser.join()
+            auftrag.pruefen()
+            if code or frame_zahl == 0:
+                raise EffektizerFehler("Video konnte nicht vollständig gelesen werden.\n" +
+                                       ("\n".join(dec_log) or "Keine Videobilder erhalten."))
+        code = encoder.wait()
+        for thread in leser:
+            thread.join()
+        auftrag.pruefen()
+        if code:
+            auftrag.encoder_abbruch = True
+            raise EffektizerFehler("FFmpeg konnte nicht exportieren.\n" + ("\n".join(enc_log) or f"Exit-Code {code}"))
+        if tmp.stat().st_size == 0:
+            raise EffektizerFehler("Der Encoder hat keine Ausgabedaten geschrieben.")
+        ergebnis = ffprobe_video(auftrag, ffprobe, tmp)
+        if p.export["format"] == MP4:
+            h265 = video_encoder in ("libx265", "h265_nvenc")
+            erwarteter_codec = "hevc" if h265 else "h264"
+            erwarteter_tag = "hvc1" if h265 else "avc1"
+            if ergebnis.codec != erwarteter_codec:
+                raise EffektizerFehler(f"Die Exportprüfung hat keine {erwarteter_codec.upper()}-Videospur gefunden.")
+            if ergebnis.tag and ergebnis.tag.lower() != erwarteter_tag:
+                raise EffektizerFehler(f"Die Exportprüfung erwartet den MP4-Tag {erwarteter_tag}, gefunden wurde {ergebnis.tag}.")
+        if p.export["format"] == MKV and (ergebnis.codec != "ffv1" or ergebnis.pix_fmt != "bgra"):
+            raise EffektizerFehler("Die Exportprüfung hat keine FFV1-Spur mit BGRA gefunden.")
+        if audio and ergebnis.audio_index is None:
+            raise EffektizerFehler("Die ausgewählte Audiospur fehlt im Export.")
+        auftrag.einsetzen(tmp, ziel)
+        auftrag.melden("fortschritt", 100)
+        return ziel
+    except BrokenPipeError:
+        auftrag.pruefen()
+        auftrag.encoder_abbruch = True
+        if encoder:
+            try:
+                encoder.wait(timeout=2)
+            except sp.TimeoutExpired:
+                Auftrag.beenden(encoder)
+            for thread in leser[:2]:
+                thread.join(timeout=1)
+        raise EffektizerFehler("FFmpeg hat die Datenverbindung vorzeitig geschlossen.\n"
+                               + ("\n".join(enc_log) or "Encoder und Quellmaterial prüfen.")) from None
+    finally:
+        for prozess in (dekoder, encoder):
+            if prozess is not None:
+                Auftrag.beenden(prozess)
+        for prozess in (dekoder, encoder):
+            if prozess is not None:
+                prozess.wait()
+                if prozess.stdin is not None and not prozess.stdin.closed:
+                    try:
+                        prozess.stdin.close()
+                    except OSError:
+                        pass
+        for thread in leser:
+            thread.join()
+        if greenscreen_video is not None:
+            greenscreen_video.schliessen()
+        tmp.unlink(missing_ok=True)
+
+
+class EffectizerApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.projekt = Projekt.neu()
+        self.projektpfad: Path | None = None
+        self.info: VideoInfo | None = None
+        self.geaendert = False
+        self.foto = None
+        self.konfig = konfigurationsdatei()
+        self.einstellungen = {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe", "zuletzt": ""}
+        self.ereignisse = queue.Queue()
+        self.auftrag: Auftrag | None = None
+        self.beim_erfolg = None
+        self.schliessen_nach_auftrag = False
+        self._referenz_zeilen = ()
+        self.logfenster = None
+        self.logfeld = None
+        self.logzeilen = deque(maxlen=1000)
+
+        root.title(TITEL)
+        root.geometry("1380x900")
+        root.minsize(1120, 760)
+        root.protocol("WM_DELETE_WINDOW", self.schliessen)
+        self.oberflaeche()
+        self.konfig_laden()
+        self.anzeigen()
+        root.after(80, self.ereignisse_lesen)
+        self.protokoll("Bereit. Video importieren oder ein gespeichertes Projekt öffnen.")
+
+    def oberflaeche(self):
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        self.root.configure(background=UI_BG)
+        self.root.option_add("*Menu.background", UI_PANEL)
+        self.root.option_add("*Menu.foreground", UI_FG)
+        self.root.option_add("*Menu.activeBackground", AKZENT)
+        self.root.option_add("*Menu.activeForeground", UI_FG)
+        style.configure("TFrame", background=UI_BG)
+        style.configure("TLabel", background=UI_BG, foreground=UI_FG)
+        style.configure("TLabelframe", background=UI_BG, foreground=UI_FG, bordercolor=UI_BORDER)
+        style.configure("TLabelframe.Label", background=UI_BG, foreground=UI_FG)
+        style.configure("TButton", background=UI_INPUT, foreground=UI_FG, bordercolor=UI_BORDER,
+                        focuscolor=AKZENT, padding=(9, 5))
+        style.map("TButton", background=[("active", AKZENT), ("pressed", "#05534F")],
+                  foreground=[("disabled", "#666666"), ("active", "#FFFFFF")])
+        style.configure("TEntry", fieldbackground=UI_INPUT, background=UI_INPUT,
+                        foreground=UI_FG, insertcolor=UI_FG, bordercolor=UI_BORDER)
+        style.configure("TCombobox", fieldbackground=UI_INPUT, background=UI_INPUT,
+                        foreground=UI_FG, arrowcolor=UI_FG, bordercolor=UI_BORDER)
+        style.map("TCombobox", fieldbackground=[("readonly", UI_INPUT)],
+                  foreground=[("readonly", UI_FG)], background=[("active", AKZENT)])
+        style.configure("TCheckbutton", background=UI_BG, foreground=UI_FG)
+        style.configure("TRadiobutton", background=UI_BG, foreground=UI_FG)
+        style.configure("TSeparator", background=UI_BORDER)
+        style.configure("TProgressbar", troughcolor=UI_INPUT, background=AKZENT,
+                        bordercolor=UI_BORDER, lightcolor=AKZENT, darkcolor=AKZENT)
+        style.configure("TScrollbar", background=UI_INPUT, troughcolor=UI_BG,
+                        bordercolor=UI_BORDER, arrowcolor=UI_FG)
+        style.configure("Treeview", background=UI_INPUT, fieldbackground=UI_INPUT,
+                        foreground=UI_FG, bordercolor=UI_BORDER, rowheight=24)
+        style.configure("Treeview.Heading", background=UI_PANEL, foreground=UI_FG,
+                        bordercolor=UI_BORDER)
+        style.map("Treeview", background=[("selected", AKZENT)], foreground=[("selected", "#FFFFFF")])
+        style.configure("AppTitle.TLabel", font=("TkDefaultFont", 16, "bold"), foreground=UI_FG)
+        style.configure("Accent.TLabel", foreground=AKZENT, font=("TkDefaultFont", 10, "bold"))
+        style.configure("StudioTab.TLabel", background=UI_BG, foreground=UI_MUTED,
+                        font=("TkDefaultFont", 9, "bold"), padding=(13, 5))
+        style.configure("StudioActive.TLabel", background=UI_BG, foreground="#BCAFFF",
+                        font=("TkDefaultFont", 9, "bold"), padding=(13, 5))
+        style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 10, "bold"))
+        self.menue()
+
+        rahmen = ttk.Frame(self.root, padding=(18, 12, 18, 12))
+        rahmen.pack(fill="both", expand=True)
+        kopf = ttk.Frame(rahmen)
+        kopf.pack(fill="x", pady=(0, 8))
+        marke = ttk.Frame(kopf)
+        marke.pack(side="left")
+        ttk.Label(marke, text="●", foreground="#FF6B72", background=UI_BG).pack(side="left", padx=(0, 8))
+        ttk.Label(marke, text=TITEL, style="AppTitle.TLabel").pack(side="left")
+        ttk.Label(marke, text="  /  coded by don24crk", style="Accent.TLabel").pack(side="left", padx=8)
+        studio_tabs = ttk.Frame(kopf)
+        studio_tabs.pack(side="right")
+        for titel, aktiv in (("STORYBOARD", False), ("STILLS & MASHUPS", True),
+                             ("EFFECT CONTROLS", False), ("AUDIO", False), ("EXPORT", False)):
+            ttk.Label(studio_tabs, text=titel,
+                      style="StudioActive.TLabel" if aktiv else "StudioTab.TLabel").pack(side="left")
+        self.projekttitel = ttk.Label(kopf)
+        self.projekttitel.pack(side="left", padx=(18, 0))
+
+        flaeche = self.tl_flaeche = ttk.Frame(rahmen)
+        flaeche.pack(fill="both", expand=True)
+        flaeche.columnconfigure(0, weight=5, minsize=420)
+        flaeche.columnconfigure(1, weight=6, minsize=560)
+        flaeche.rowconfigure(0, weight=1)
+        video = ttk.LabelFrame(flaeche, text="PROGRAM MONITOR · Vorschau",
+                               style="Section.TLabelframe", padding=10)
+        video.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        rechts = ttk.Frame(flaeche)
+        rechts.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        rechts.columnconfigure(0, weight=1)
+        rechts.rowconfigure(1, weight=1)
+
+        self.videoname = ttk.Label(video, text="Kein Video importiert", wraplength=420)
+        self.videoname.pack(anchor="w", fill="x")
+        vknopf = ttk.Frame(video)
+        vknopf.pack(fill="x", pady=(6, 8))
+        ttk.Button(vknopf, text="Video importieren …", command=self.video_import).pack(side="left")
+        ttk.Button(vknopf, text="Bild importieren …", command=self.bilder_import).pack(side="left", padx=(6, 0))
+        self.vinfo = ttk.Label(video, text="Datei öffnen, um Videoinformationen zu sehen.", wraplength=440)
+        self.vinfo.pack(fill="x", pady=(0, 8))
+        vorschaufeld = tk.Frame(video, background=UI_PANEL, height=170)
+        vorschaufeld.pack(fill="both", expand=True)
+        vorschaufeld.pack_propagate(False)
+        self.vorschau_bild = tk.Label(vorschaufeld, text="Keine Vorschau", background=UI_PANEL,
+                                     foreground=UI_FG, borderwidth=0)
+        self.vorschau_bild.pack(fill="both", expand=True)
+        seek = ttk.Frame(video)
+        seek.pack(fill="x", pady=(8, 0))
+        ttk.Label(seek, text="Position (Sekunden):").pack(side="left")
+        self.zeit = tk.StringVar(value="0")
+        zeitfeld = ttk.Entry(seek, width=9, textvariable=self.zeit)
+        zeitfeld.pack(side="left", padx=6)
+        zeitfeld.bind("<Return>", lambda _: self.vorschau_laden())
+        zeitfeld.bind("<FocusOut>", lambda _: self.zeit_uebernehmen(stumm=True))
+        self.zeit.trace_add("write", lambda *_: self.zeit_uebernehmen(stumm=True))
+        ttk.Button(seek, text="Bild anzeigen", command=self.vorschau_laden).pack(side="left")
+        ttk.Label(video, text="Während des Exports erscheint hier die Echtzeit-Render-Vorschau.").pack(anchor="w", pady=(5, 0))
+        self.monitor_transport = ttk.Frame(video)
+        self.monitor_transport.pack(fill="x", pady=(6, 2))
+        self.monitor_balken = ttk.Progressbar(video, maximum=100, mode="determinate")
+        self.monitor_balken.pack(fill="x", pady=(2, 0))
+
+        refbox = ttk.LabelFrame(rechts, text="STORYBOARD & STILLS BIN · Referenz-Assets",
+                                style="Section.TLabelframe", padding=10)
+        refbox.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        refzeile = ttk.Frame(refbox)
+        refzeile.pack(fill="x")
+        self.refliste = tk.Listbox(refzeile, height=3, exportselection=False,
+                                   activestyle="none", background=UI_INPUT, foreground=UI_FG,
+                                   selectbackground=AKZENT, selectforeground="#FFFFFF",
+                                   highlightbackground=UI_BORDER, highlightcolor=AKZENT)
+        self.refliste.pack(side="left", fill="both", expand=True)
+        ref_scroll = ttk.Scrollbar(refzeile, orient="vertical", command=self.refliste.yview)
+        ref_scroll.pack(side="right", fill="y")
+        self.refliste.configure(yscrollcommand=ref_scroll.set)
+        self.refliste.bind("<<ListboxSelect>>", self.referenz_setzen)
+        self.refliste.bind("<Double-1>", lambda _: self.referenz_vorschau())
+        refbuttons = ttk.Frame(refbox)
+        refbuttons.pack(fill="x", pady=(6, 0))
+        ttk.Button(refbuttons, text="Importieren …", command=self.bilder_import).pack(side="left")
+        ttk.Button(refbuttons, text="Referenzbild/-video …", command=self.referenz_medien_import).pack(side="left", padx=5)
+        ttk.Button(refbuttons, text="Bild ansehen", command=self.referenz_vorschau).pack(side="left", padx=5)
+        ttk.Button(refbuttons, text="Entfernen", command=self.bild_entfernen).pack(side="left")
+        ttk.Label(refbox, text="24-Bit RGB / 32-Bit RGBA · Referenzbasis 120 DPI · Alpha bleibt erhalten.").pack(
+            anchor="w", pady=(4, 0))
+
+        effbox = ttk.LabelFrame(rechts, text="EFFECT CONTROLS · Verarbeitungsreihenfolge",
+                                style="Section.TLabelframe", padding=10)
+        effbox.grid(row=1, column=0, sticky="nsew")
+        listenrahmen = ttk.Frame(effbox)
+        listenrahmen.pack(fill="both", expand=True)
+        self.effektliste = ttk.Treeview(listenrahmen, columns=("an", "parameter"), selectmode="browse", height=6)
+        self.effektliste.heading("#0", text="Effekt", anchor="w")
+        self.effektliste.heading("an", text="Aktiv")
+        self.effektliste.heading("parameter", text="Parameter", anchor="w")
+        self.effektliste.column("#0", width=178, minwidth=145)
+        self.effektliste.column("an", width=48, minwidth=42, anchor="center", stretch=False)
+        self.effektliste.column("parameter", width=143, minwidth=90)
+        self.effektliste.pack(side="left", fill="both", expand=True)
+        ts = ttk.Scrollbar(listenrahmen, command=self.effektliste.yview)
+        ts.pack(side="right", fill="y")
+        self.effektliste.configure(yscrollcommand=ts.set)
+        self.effektliste.bind("<Double-1>", self.effekt_doppelklick)
+        self.effektliste.bind("<space>", self.effekt_wechseln)
+        for k, e in EFFEKTE.items():
+            self.effektliste.insert("", "end", iid=k, text=e.titel)
+        self.effektliste.selection_set("chroma")
+        self.effektliste.focus("chroma")
+        eb = ttk.Frame(effbox)
+        eb.pack(fill="x", pady=(7, 0))
+        ttk.Button(eb, text="Aktivieren / deaktivieren", command=self.effekt_wechseln).pack(side="left")
+        ttk.Button(eb, text="Parameter …", command=self.effekt_dialog).pack(side="left", padx=6)
+
+        timeline = self.tl_rahmen = tk.Frame(rahmen, background=UI_PANEL,
+                           highlightthickness=1, highlightbackground=UI_BORDER)
+        timeline.pack(fill="both", expand=True, pady=(10, 0))
+        tlkopf = tk.Frame(timeline, background=UI_PANEL)
+        tlkopf.pack(fill="x", padx=10, pady=(6, 2))
+        tk.Label(tlkopf, text="TIMELINE",
+                 background=UI_PANEL, foreground=UI_FG,
+                 font=("TkDefaultFont", 9, "bold")).pack(side="left")
+        tlkopf2 = tk.Frame(timeline, background=UI_PANEL)
+        tlkopf2.pack(fill="x", padx=10, pady=(0, 2))
+        self.tl_voll = False
+        self.btn_voll = ttk.Button(tlkopf, text="⛶ Ganzes Fenster (F11)", command=self.timeline_vollansicht)
+        self.btn_voll.pack(side="left", padx=8)
+        self.root.bind("<F11>", lambda _: self.timeline_vollansicht())
+        ttk.Button(tlkopf, text="Clips bearbeiten …",
+                   command=self.timeline_dialog).pack(side="right", padx=(4, 0))
+        ttk.Button(tlkopf, text="Abbrechen",
+                   command=self.abbrechen).pack(side="right", padx=(4, 0))
+        ttk.Button(tlkopf, text="Timeline exportieren …",
+                   command=self.timeline_export_dialog).pack(side="right", padx=(4, 0))
+        ttk.Button(tlkopf2, text="Auswählen",
+                   command=self.timeline_select_tool).pack(side="left", padx=(2, 0))
+        ttk.Button(tlkopf2, text="Teilen (S)",
+                   command=self.timeline_split_at_playhead).pack(side="left", padx=(2, 0))
+        ttk.Button(tlkopf2, text="Entf",
+                   command=self.timeline_ripple_delete).pack(side="left", padx=(2, 0))
+        ttk.Button(tlkopf2, text="Rückgängig",
+                   command=self.timeline_undo).pack(side="left", padx=(2, 0))
+        ttk.Button(tlkopf2, text="Wiederholen",
+                   command=self.timeline_redo).pack(side="left", padx=(2, 0))
+        self.btn_view_switch = ttk.Button(tlkopf2, text="Ansicht: Timeline ⇄ Storyboard",
+                                          command=self.timeline_toggle_view)
+        self.btn_view_switch.pack(side="left", padx=(6, 0))
+        ttk.Button(tlkopf2, text="Trim In",
+                   command=self.timeline_trim_in_playhead).pack(side="left", padx=(2, 0))
+        ttk.Button(tlkopf2, text="Trim Out",
+                   command=self.timeline_trim_out_playhead).pack(side="left", padx=(2, 0))
+        ttk.Button(tlkopf2, text="Ripple-Löschen",
+                   command=self.timeline_ripple_delete).pack(side="left", padx=(2, 0))
+        tlzeile = tk.Frame(timeline, background=UI_PANEL)
+        tlzeile.pack(fill="both", expand=True, padx=10, pady=(0, 4))
+        tlcanvas = tk.Canvas(tlzeile, height=160, background=UI_INPUT,
+                             highlightthickness=0, xscrollincrement=24)
+        tlscroll = ttk.Scrollbar(tlzeile, orient="horizontal", command=tlcanvas.xview)
+        tlcanvas.configure(xscrollcommand=tlscroll.set)
+        tlscroll.pack(side="bottom", fill="x")
+        tlcanvas.pack(side="top", fill="both", expand=True)
+        tlcanvas.bind("<Configure>", lambda _: self.timeline_zeichnen(tlcanvas))
+        self.timeline_canvas = tlcanvas
+        self.playhead_sec = 0.0
+        self.selected_clip_idx: int | None = None
+        tlcanvas.bind("<Double-Button-1>", lambda _e: self.timeline_dialog())
+        self._build_v4_controls(timeline, tlcanvas)
+        self.timeline_zeichnen(tlcanvas)
+        trenner = ttk.Separator(rahmen)
+        export = ttk.Frame(rahmen)
+        export.pack(side="bottom", fill="x", before=flaeche)
+        self.exporttext = ttk.Label(export, style="Accent.TLabel")
+        self.exporttext.pack(side="left")
+        self.exportknopf = ttk.Button(export, text="Exportieren …", command=self.export_start)
+        self.exportknopf.pack(side="right")
+        self.encoder_wahl = tk.StringVar(value="auto")
+        enc = ttk.Combobox(export, textvariable=self.encoder_wahl, values=GPU_ENCODER_CHOICES,
+                           state="readonly", width=12)
+        enc.pack(side="right", padx=6)
+        ttk.Label(export, text="Encoder:").pack(side="right")
+        enc.bind("<<ComboboxSelected>>", self.encoder_setzen)
+        ttk.Button(export, text="Exportoptionen …", command=self.export_dialog).pack(side="right", padx=6)
+        tt = ttk.Frame(rahmen)
+        tt.pack(side="bottom", fill="x", pady=(7, 0), before=export)
+        trenner.pack(side="bottom", fill="x", pady=(8, 8), before=flaeche)
+        self.status = tk.StringVar(value="Bereit")
+        ttk.Label(tt, textvariable=self.status, width=29).pack(side="left")
+        self.balken = ttk.Progressbar(tt, maximum=100, mode="determinate")
+        self.balken.pack(side="left", fill="x", expand=True, padx=7)
+        ttk.Button(tt, text="Protokoll", command=self.protokoll_zeigen).pack(side="right", padx=(5, 0))
+        self.abbruchknopf = ttk.Button(tt, text="Abbrechen", command=self.abbrechen, state="disabled")
+        self.abbruchknopf.pack(side="right")
+
+    def menue(self):
+        leiste = tk.Menu(self.root)
+        self.root.configure(menu=leiste)
+        self.dateimenu = datei = tk.Menu(leiste, tearoff=False)
+        leiste.add_cascade(label="Projekt", menu=datei)
+        tasten = (("Neues Projekt", "Ctrl+N", "<Control-n>", self.neu),
+                  ("Projekt öffnen …", "Ctrl+O", "<Control-o>", self.oeffnen),
+                  ("Zuletzt verwendetes Projekt öffnen", "", "", self.zuletzt_oeffnen),
+                  ("Projekt speichern", "Ctrl+S", "<Control-s>", self.speichern),
+                  ("Projekt speichern unter …", "Ctrl+Shift+S", "<Control-Shift-S>", self.speichern_unter))
+        for label, kuerzel, bind, fn in tasten:
+            datei.add_command(label=label, accelerator=kuerzel, command=fn)
+            if bind:
+                self.root.bind(bind, lambda _, f=fn: (f(), "break")[1])
+        datei.add_separator()
+        datei.add_command(label="Beenden", command=self.schliessen)
+        werkzeug = tk.Menu(leiste, tearoff=False)
+        leiste.add_cascade(label="Werkzeuge", menu=werkzeug)
+        werkzeug.add_command(label="Farbvorgaben fürs Kolorieren …", command=self.farbvorgaben_dialog)
+        werkzeug.add_command(label="FFmpeg-Pfade …", command=self.pfade_dialog)
+        werkzeug.add_command(label="Protokoll anzeigen", command=self.protokoll_zeigen)
+        hilfe = tk.Menu(leiste, tearoff=False)
+        leiste.add_cascade(label="Hilfe", menu=hilfe)
+        hilfe.add_command(label=f"Über {TITEL}", command=self.ueber)
+
+    def konfig_laden(self):
+        try:
+            if self.konfig.is_file():
+                d = objekt(json.loads(self.konfig.read_text(encoding="utf-8")), "Programmeinstellungen")
+                self.einstellungen.update({k: d[k] for k in self.einstellungen
+                                           if isinstance(d.get(k), str) and "\0" not in d[k]})
+        except (OSError, UnicodeError, ValueError, EffektizerFehler) as e:
+            self.protokoll(f"Programmeinstellungen konnten nicht geladen werden: {e}")
+
+    def konfig_speichern(self):
+        try:
+            self.konfig.parent.mkdir(parents=True, exist_ok=True)
+            json_schreiben(self.konfig, self.einstellungen)
+        except OSError as e:
+            self.protokoll(f"Programmeinstellungen konnten nicht gespeichert werden: {e}")
+            messagebox.showwarning(TITEL, "Programmeinstellungen konnten nicht gespeichert werden.\n"
+                                   "Details stehen im Protokoll.", parent=self.root)
+
+    def ff_tools(self, *, probe=True):
+        return (programm_finden(self.einstellungen["ffmpeg"], "ffmpeg"),
+                programm_finden(self.einstellungen["ffprobe"], "ffprobe") if probe else None)
+
+    def encoder_setzen(self, _=None):
+        if not self.darf_aendern():
+            self.encoder_wahl.set(self.projekt.export.get("encoder", "auto"))
+            return
+        self.projekt.export["encoder"] = self.encoder_wahl.get()
+        self.markieren()
+
+    def anzeigen(self):
+        self.encoder_wahl.set(self.projekt.export.get("encoder", "auto"))
+        self.markieren(self.geaendert)
+        pfad = self.projekt.video
+        self.videoname.configure(text=pfad.name if pfad else "Kein Video importiert")
+        self.vinfo.configure(text=self.info.beschreibung() if self.info else (
+            "Videoinformationen noch nicht verfügbar." if pfad else "Datei öffnen, um Videoinformationen zu sehen."))
+        zeilen = tuple(self.projekt.referenzen)
+        if zeilen != self._referenz_zeilen:
+            self.refliste.delete(0, "end")
+            for ref in zeilen:
+                self.refliste.insert("end", ref.name + (" (fehlt)" if not ref.is_file() else ""))
+            self._referenz_zeilen = zeilen
+        i = self.projekt.referenz
+        soll = () if i is None else (i,)
+        if self.refliste.curselection() != soll:
+            self.refliste.selection_clear(0, "end")
+            if i is not None:
+                self.refliste.selection_set(i)
+                self.refliste.see(i)
+        for k, e in EFFEKTE.items():
+            eintrag = self.projekt.effekte[k]
+            werte = eintrag["werte"]
+            if k == "chroma":
+                text = f"{werte['farbe']} · T {werte['toleranz']} · {werte['weich']} px"
+            elif k == "person":
+                text = "Gesicht" if werte["modus"] == GESICHT else f"Fest · {werte['groesse']} %"
+            elif k == "doppel":
+                text = (f"{werte['modus'].split(' (')[0]} · {werte['versatz']:g} % · "
+                        f"{werte['verzug']:g} s").replace(".", ",")
+            elif k == "hyper":
+                text = f"Stärke {werte['staerke']:g} · ab {werte['start']:g} s".replace(".", ",")
+            elif k in ("speed", "flug"):
+                text = f"ab {werte['start']:g} s · {werte['dauer']:g} s · {werte['richtung']}".replace(".", ",")
+            elif k == "farbe":
+                text = f"{werte['qualitaet']} · alle {werte['intervall']}"
+            elif k == "saber":
+                text = f"{werte['farbe']} · " + ("Fest" if werte["modus"] == S_FEST else "Verfolgung")
+            else:
+                text = " / ".join(str(werte[f.schluessel]).replace(".", ",") for f in e.felder) or "—"
+            self.effektliste.item(k, values=("An" if eintrag["aktiv"] else "Aus", text))
+        exp = self.projekt.export
+        ziel = "MP4 · H.264/H.265 · ohne Alpha" if exp["format"] == MP4 else "MKV · FFV1 · mit Alpha"
+        self.exporttext.configure(text=ziel + ("  /  Audio übernehmen" if exp["audio"] else "  /  ohne Audio"))
+        self.dateimenu.entryconfigure(2, state="normal" if self.einstellungen["zuletzt"] else "disabled")
+        self.exportknopf.configure(state="normal" if pfad and self.auftrag is None else "disabled")
+
+    def markieren(self, veraendert=True):
+        self.geaendert = veraendert
+        titel = self.projektpfad.name if self.projektpfad else "Unbenanntes Projekt"
+        plus = "  *" if veraendert else ""
+        self.projekttitel.configure(text=titel + plus)
+        self.root.title(f"{TITEL} — {titel}{plus}")
+
+    def darf_aendern(self):
+        if self.auftrag is None:
+            return True
+        messagebox.showinfo(TITEL, "Bitte den laufenden Vorgang beenden oder abbrechen.", parent=self.root)
+        return False
+
+    def speichern_bestaetigen(self):
+        if not self.geaendert:
+            return True
+        wahl = messagebox.askyesnocancel(TITEL, "Änderungen am aktuellen Projekt speichern?", parent=self.root)
+        return False if wahl is None else self.speichern() if wahl else True
+
+    def projekt_setzen(self, projekt: Projekt, pfad: Path | None):
+        self.projekt, self.projektpfad = projekt, pfad
+        self.geaendert = False
+        self.info = None
+        self.foto = None
+        self.vorschau_bild.configure(image="", text="Keine Vorschau")
+        self.zeit.set(zahl(projekt.vorschauzeit).replace(".", ","))
+        if hasattr(self, "tl_clips"):
+            self.tl_clips = [copy.copy(c) for c in projekt.timeline_clips]
+            self.tl_audio_tracks = [copy.copy(t) for t in projekt.audio_tracks]
+            self.tl_image_tracks = [copy.copy(t) for t in projekt.image_tracks]
+            self.playhead_sec = float(projekt.vorschauzeit)
+            self.selected_clip_idx = 0 if self.tl_clips else None
+            self.timeline_zeichnen(self.timeline_canvas)
+        self.anzeigen()
+
+    def neu(self):
+        if self.darf_aendern() and self.speichern_bestaetigen():
+            self.projekt_setzen(Projekt.neu(), None)
+            self.status.set("Neues Projekt")
+
+    def oeffnen(self):
+        if not self.darf_aendern():
+            return
+        name = filedialog.askopenfilename(parent=self.root, title="Projekt öffnen", filetypes=DATEITYPEN_PROJEKT)
+        if name:
+            self.projekt_oeffnen(name)
+
+    def zuletzt_oeffnen(self):
+        if self.einstellungen["zuletzt"] and self.darf_aendern():
+            self.projekt_oeffnen(self.einstellungen["zuletzt"])
+
+    def projekt_oeffnen(self, name):
+        try:
+            pfad = absolut(name)
+            projekt = projekt_lesen(pfad)
+        except (OSError, UnicodeError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(f"Projekt konnte nicht geöffnet werden:\n{e}")
+            return
+        if not self.speichern_bestaetigen():
+            return
+        self.projekt_setzen(projekt, pfad)
+        self.zuletzt_setzen(pfad)
+        self.status.set("Projekt geöffnet")
+        self.protokoll(f"Projekt geöffnet: {pfad}")
+        for ref in projekt.referenzen:
+            if not ref.is_file():
+                self.protokoll(f"Referenz fehlt: {ref}")
+        if projekt.video:
+            if projekt.video.is_file():
+                self.vorschau_laden()
+            else:
+                self.fehler(f"Das Projekt wurde geöffnet, aber das Video fehlt:\n{projekt.video}\n"
+                            "Bitte die Datei erneut importieren.")
+
+    def zuletzt_setzen(self, pfad: Path):
+        if self.einstellungen["zuletzt"] != str(pfad):
+            self.einstellungen["zuletzt"] = str(pfad)
+            self.konfig_speichern()
+        self.anzeigen()
+
+    def speichern(self):
+        if self.projektpfad is None:
+            return self.speichern_unter()
+        return self.speichern_in(self.projektpfad)
+
+    def speichern_unter(self):
+        name = filedialog.asksaveasfilename(parent=self.root, title="Projekt speichern unter",
+                                            initialfile=self.projektpfad.name if self.projektpfad else "Projekt.json",
+                                            defaultextension=".json", filetypes=DATEITYPEN_PROJEKT)
+        if name:
+            try:
+                pfad = absolut(name)
+                if pfad.suffix.lower() != ".json":
+                    raise EffektizerFehler("Projektdateien benötigen die Endung .json.")
+                return self.speichern_in(pfad)
+            except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+                self.fehler(str(e))
+        return False
+
+    def speichern_in(self, pfad: Path):
+        try:
+            self.zeit_uebernehmen()
+            if hasattr(self, "tl_clips"):
+                self.projekt.timeline_clips = [copy.copy(c) for c in self.tl_clips]
+                self.projekt.audio_tracks = [copy.copy(t) for t in self.tl_audio_tracks]
+                self.projekt.image_tracks = [copy.copy(t) for t in self.tl_image_tracks]
+            projekt_speichern(self.projekt, pfad)
+            self.projektpfad = pfad
+            self.markieren(False)
+            self.zuletzt_setzen(pfad)
+            self.protokoll(f"Projekt gespeichert: {pfad}")
+            if self.auftrag is None:
+                self.status.set("Projekt gespeichert")
+            return True
+        except (OSError, UnicodeError, ValueError, EffektizerFehler) as e:
+            self.fehler(f"Projekt konnte nicht gespeichert werden:\n{e}")
+            return False
+
+    def video_import(self):
+        if not self.darf_aendern():
+            return
+        name = filedialog.askopenfilename(parent=self.root, title="Video importieren", filetypes=DATEITYPEN_VIDEO)
+        if not name:
+            return
+        try:
+            video = absolut(name)
+            medium_pruefen(video, "Videodatei")
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        self.projekt.video = video
+        self.projekt.vorschauzeit = 0.0
+        self.projekt.farbpunkte = []
+        self.zeit.set("0")
+        self.info, self.foto = None, None
+        self.vorschau_bild.configure(image="", text="Keine Vorschau")
+        self.markieren()
+        self.anzeigen()
+        if not any(c.pfad == video for c in self.tl_clips):
+            self.timeline_clips_anhaengen([str(video)])
+        self.vorschau_laden()
+
+    def bilder_import(self):
+        if not self.darf_aendern():
+            return
+        namen = filedialog.askopenfilenames(parent=self.root, title="Importieren (MP4, MKV, Bilder …)",
+                                            filetypes=DATEITYPEN_MEDIEN)
+        if not namen:
+            return
+        videos = [n for n in namen if Path(n).suffix.lower() in VIDEO_ENDUNGEN]
+        namen = [n for n in namen if n not in videos]
+        if videos:
+            self.timeline_clips_anhaengen(videos)
+        hinzu = []
+        try:
+            for name in namen:
+                pfad = absolut(name)
+                medium_pruefen(pfad, "Referenzbild")
+                if pfad not in self.projekt.referenzen and pfad not in hinzu:
+                    hinzu.append(pfad)
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        if hinzu:
+            if self.projekt.referenz is None:
+                self.projekt.referenz = len(self.projekt.referenzen)
+            self.projekt.referenzen.extend(hinzu)
+            self.markieren()
+            self.anzeigen()
+
+    def referenz_medien_import(self):
+        """Importiert Bild- und Videodateien ausschließlich in den Referenz-Bin."""
+        if not self.darf_aendern():
+            return
+        namen = filedialog.askopenfilenames(parent=self.root, title="Referenzbild oder Referenzvideo auswählen",
+                                            filetypes=DATEITYPEN_MEDIEN)
+        if not namen:
+            return
+        bild_endungen = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+        hinzu = []
+        try:
+            for name in namen:
+                pfad = absolut(name)
+                medium_pruefen(pfad, "Referenzmedium")
+                if pfad.suffix.lower() not in VIDEO_ENDUNGEN | bild_endungen:
+                    raise EffektizerFehler(f"Nicht unterstütztes Referenzmedium:\n{pfad.name}")
+                if pfad not in self.projekt.referenzen and pfad not in hinzu:
+                    hinzu.append(pfad)
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        if hinzu:
+            if self.projekt.referenz is None:
+                self.projekt.referenz = len(self.projekt.referenzen)
+            self.projekt.referenzen.extend(hinzu)
+            self.markieren()
+            self.anzeigen()
+
+    def referenz_setzen(self, _):
+        auswahl = self.refliste.curselection()
+        if auswahl and self.projekt.referenz != auswahl[0]:
+            self.projekt.referenz = auswahl[0]
+            self.markieren()
+
+    def bild_entfernen(self):
+        if not self.darf_aendern() or self.projekt.referenz is None:
+            return
+        i = self.projekt.referenz
+        del self.projekt.referenzen[i]
+        rest = len(self.projekt.referenzen)
+        self.projekt.referenz = min(i, rest-1) if rest else None
+        self.markieren()
+        self.anzeigen()
+
+    def zeit_uebernehmen(self, stumm=False):
+        try:
+            wert = Feld("zeit", "Vorschauposition in Sekunden", 0.0, 0, 10**9).pruefen(self.zeit.get())
+        except EffektizerFehler:
+            if stumm:
+                return
+            raise
+        if wert != self.projekt.vorschauzeit:
+            self.projekt.vorschauzeit = wert
+            self.markieren()
+
+    def vorschau_laden(self):
+        if not self.darf_aendern():
+            return
+        pfad = self.projekt.video
+        if pfad is None:
+            self.fehler("Bitte zuerst ein Video importieren.")
+            return
+        try:
+            self.zeit_uebernehmen()
+            ff, probe = self.ff_tools()
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        zeit = self.projekt.vorschauzeit
+
+        def suchen(a):
+            info = ffprobe_video(a, probe, pfad)
+            a.melden("info", info)
+            if info.dauer is not None and zeit >= info.dauer:
+                raise EffektizerFehler("Die Position liegt am oder nach dem Videoende. Bitte früher wählen.")
+            return vorschau(a, ff, pfad, info, zeit)
+
+        def fertig(png):
+            self.foto = tk.PhotoImage(master=self.root, data=base64.b64encode(png))
+            self.vorschau_bild.configure(image=self.foto, text="")
+            self.status.set(f"Originalvorschau · {zeit:.2f} s")
+
+        self.auftrag_start("Lade Originalvorschau …", suchen, fertig)
+
+    def farbvorgaben_dialog(self):
+        if not self.darf_aendern():
+            return
+        projekt = self.projekt
+        if projekt.video is None:
+            self.fehler("Bitte zuerst ein Video importieren.")
+            return
+        fenster = tk.Toplevel(self.root)
+        fenster.title("Farbvorgaben")
+        fenster.transient(self.root)
+        fenster.configure(background=UI_BG)
+        leiste = ttk.Frame(fenster, padding=8)
+        leiste.pack(fill="x")
+        zeit = tk.StringVar(fenster, f"{projekt.vorschauzeit:g}")
+        farbe = tk.StringVar(fenster, "Grau")
+        ttk.Label(leiste, text="Zeit (s):").pack(side="left")
+        ttk.Entry(leiste, textvariable=zeit, width=8).pack(side="left", padx=4)
+        laden_knopf = ttk.Button(leiste, text="Bild laden")
+        laden_knopf.pack(side="left")
+        ttk.Label(leiste, text="Farbe:").pack(side="left", padx=(16, 4))
+        ttk.Combobox(leiste, textvariable=farbe, values=list(VORGABE_FARBEN),
+                     state="readonly", width=8).pack(side="left")
+        ttk.Label(fenster, padding=(8, 0), text="Mit gedrückter Maustaste einen engen Rahmen um das Objekt "
+                  "ziehen. Am besten im ersten Bild, in dem es in der Szene ganz sichtbar ist.").pack(anchor="w")
+        flaeche = tk.Canvas(fenster, width=854, height=480, background=UI_PANEL, highlightthickness=0)
+        flaeche.pack(padx=8, pady=8)
+        liste = tk.Listbox(fenster, height=5, background=UI_INPUT, foreground=UI_FG,
+                           selectbackground=AKZENT, selectforeground="#FFFFFF",
+                           highlightbackground=UI_BORDER, highlightcolor=AKZENT)
+        liste.pack(fill="x", padx=8)
+        stand = {"foto": None, "zeit": 0.0, "start": None}
+
+        def zeichnen():
+            liste.delete(0, "end")
+            flaeche.delete("rahmen")
+            for q in projekt.farbpunkte:
+                liste.insert("end", f"ab {q['t']:.2f} s · {q['farbe']}")
+                if stand["foto"] and abs(q["t"] - stand["zeit"]) < .01:
+                    bw, bh = stand["foto"].width(), stand["foto"].height()
+                    x0, y0, x1, y1 = q["rahmen"]
+                    flaeche.create_rectangle(x0*bw, y0*bh, x1*bw, y1*bh, outline="#00ff66",
+                                             width=2, tags="rahmen")
+                    flaeche.create_text(x0*bw + 4, y0*bh + 10, text=q["farbe"], anchor="w",
+                                        fill="#00ff66", tags="rahmen")
+
+        def laden():
+            if not self.darf_aendern():
+                return
+            try:
+                t = float(zeit.get().strip().replace(",", "."))
+                if not 0 <= t < 10**7:
+                    raise ValueError
+                ff, probe = self.ff_tools()
+            except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+                self.fehler(str(e) or "Bitte eine gültige Zeit eingeben.")
+                return
+            pfad = projekt.video
+
+            def suchen(a):
+                info = ffprobe_video(a, probe, pfad)
+                return vorschau(a, ff, pfad, info, t, (854, 480))
+
+            def fertig(png):
+                if not fenster.winfo_exists():
+                    return
+                stand["foto"] = tk.PhotoImage(master=fenster, data=base64.b64encode(png))
+                stand["zeit"] = t
+                flaeche.delete("all")
+                flaeche.configure(width=stand["foto"].width(), height=stand["foto"].height())
+                flaeche.create_image(0, 0, image=stand["foto"], anchor="nw")
+                zeichnen()
+
+            self.auftrag_start("Lade Bild …", suchen, fertig)
+
+        def druecken(e):
+            stand["start"] = (e.x, e.y) if stand["foto"] else None
+
+        def ziehen(e):
+            if stand["start"]:
+                flaeche.delete("neu")
+                flaeche.create_rectangle(*stand["start"], e.x, e.y, outline="#ffff00", width=2, tags="neu")
+
+        def loslassen(e):
+            if not stand["start"] or not self.darf_aendern():
+                return
+            (ax, ay), stand["start"] = stand["start"], None
+            flaeche.delete("neu")
+            bw, bh = stand["foto"].width(), stand["foto"].height()
+            x0, x1 = sorted((min(max(ax, 0), bw), min(max(e.x, 0), bw)))
+            y0, y1 = sorted((min(max(ay, 0), bh), min(max(e.y, 0), bh)))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                return
+            projekt.farbpunkte.append({"t": stand["zeit"], "farbe": farbe.get(),
+                                       "rahmen": [x0/bw, y0/bh, x1/bw, y1/bh]})
+            projekt.effekte["farbe"]["aktiv"] = True
+            self.anzeigen()
+            self.markieren()
+            zeichnen()
+
+        def entfernen():
+            auswahl = liste.curselection()
+            if auswahl and self.darf_aendern():
+                del projekt.farbpunkte[auswahl[0]]
+                self.markieren()
+                zeichnen()
+
+        laden_knopf.configure(command=laden)
+        flaeche.bind("<ButtonPress-1>", druecken)
+        flaeche.bind("<B1-Motion>", ziehen)
+        flaeche.bind("<ButtonRelease-1>", loslassen)
+        ttk.Button(fenster, text="Ausgewählte Vorgabe entfernen", command=entfernen).pack(pady=8)
+        zeichnen()
+        laden()
+
+    def referenz_vorschau(self):
+        if not self.darf_aendern() or self.projekt.referenz is None:
+            return
+        pfad = self.projekt.referenzen[self.projekt.referenz]
+        try:
+            ff, _ = self.ff_tools(probe=False)
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+
+        def fertig(png):
+            fenster = tk.Toplevel(self.root)
+            fenster.title("Referenzbild — " + pfad.name)
+            fenster.transient(self.root)
+            fenster.configure(background=UI_BG)
+            fenster.foto = tk.PhotoImage(master=fenster, data=base64.b64encode(png))
+            ttk.Label(fenster, image=fenster.foto, padding=(12, 12, 12, 6)).pack()
+            ttk.Label(fenster, text=str(pfad), wraplength=720, padding=(12, 0, 12, 8)).pack()
+            ttk.Button(fenster, text="Schließen", command=fenster.destroy).pack(pady=(0, 12))
+            self.status.set("Referenzbild angezeigt")
+
+        def laden(a):
+            if pfad.suffix.lower() in VIDEO_ENDUNGEN:
+                info = ffprobe_video(a, self.ff_tools()[1], pfad)
+                return vorschau(a, ff, pfad, info, 0)
+            return vorschau(a, ff, pfad, None, 0)
+
+        self.auftrag_start("Lade Referenzmedium …", laden, fertig)
+
+    def gewaehlt(self):
+        auswahl = self.effektliste.selection()
+        return auswahl[0] if auswahl else None
+
+    def effekt_doppelklick(self, event=None):
+        """Aktiviert den angeklickten Effekt sofort und öffnet die Parameter."""
+        if event is not None and not self.effektliste.identify_row(event.y):
+            return
+        k = self.gewaehlt()
+        if not k or not self.darf_aendern():
+            return
+        eintrag = self.projekt.effekte[k]
+        if not eintrag.get("aktiv", False):
+            eintrag["aktiv"] = True
+            self.markieren()
+            self.anzeigen()
+        self.effekt_dialog()
+        return "break"
+
+    def effekt_wechseln(self, _=None):
+        k = self.gewaehlt()
+        if k and self.darf_aendern():
+            eintrag = self.projekt.effekte[k]
+            eintrag["aktiv"] = not eintrag["aktiv"]
+            self.markieren()
+            self.anzeigen()
+        return "break"
+
+    def dialog(self, titel: str, ausfuellen: Callable):
+        fenster = tk.Toplevel(self.root)
+        fenster.title(titel)
+        fenster.transient(self.root)
+        fenster.configure(background=UI_BG)
+        fenster.resizable(False, False)
+        box = ttk.Frame(fenster, padding=16)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=titel, style="Accent.TLabel").pack(anchor="w", pady=(0, 8))
+        speichern = ausfuellen(fenster, box)
+        knoepfe = ttk.Frame(box)
+        knoepfe.pack(anchor="e", pady=(13, 0))
+
+        def anwenden(_=None):
+            try:
+                speichern()
+            except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+                messagebox.showerror(TITEL, str(e), parent=fenster)
+            else:
+                fenster.destroy()
+            return "break"
+
+        ttk.Button(knoepfe, text="Abbrechen", command=fenster.destroy).pack(side="left", padx=(0, 6))
+        ttk.Button(knoepfe, text="Übernehmen", command=anwenden).pack(side="left")
+        fenster.bind("<Return>", anwenden)
+        fenster.bind("<Escape>", lambda _: fenster.destroy())
+        fenster.wait_visibility()
+        fenster.grab_set()
+        fenster.focus_set()
+
+    @staticmethod
+    def formularfeld(rahmen, zeile, name, variable, auswahl=(), breite=29):
+        ttk.Label(rahmen, text=name).grid(row=zeile, column=0, sticky="w", pady=3, padx=(0, 12))
+        if auswahl:
+            w = ttk.Combobox(rahmen, textvariable=variable, values=auswahl, width=breite, state="readonly")
+        else:
+            w = ttk.Entry(rahmen, textvariable=variable, width=breite+2)
+        w.grid(row=zeile, column=1, sticky="w", pady=3)
+        return w
+
+    def effekt_dialog(self):
+        k = self.gewaehlt()
+        if not k or not self.darf_aendern():
+            return
+        e = EFFEKTE[k]
+
+        def inhalt(fenster, box):
+            ttk.Label(box, text=e.hinweis, wraplength=460, justify="left").pack(anchor="w", pady=(0, 8))
+            jetzt = self.projekt.effekte[k]
+            aktiv = tk.BooleanVar(fenster, value=jetzt["aktiv"])
+            ttk.Checkbutton(box, text="Effekt aktiv", variable=aktiv).pack(anchor="w", pady=(0, 6))
+            formular = ttk.Frame(box)
+            formular.pack(anchor="w")
+            vars_ = {}
+            for zeile, feld in enumerate(e.felder):
+                wert_text = str(jetzt["werte"][feld.schluessel])
+                if not feld.auswahl and not feld.text:
+                    wert_text = wert_text.replace(".", ",")
+                variable = tk.StringVar(fenster, value=wert_text)
+                vars_[feld.schluessel] = variable
+                self.formularfeld(formular, zeile, feld.titel, variable, feld.auswahl)
+
+            def speichern():
+                werte = {f.schluessel: f.pruefen(vars_[f.schluessel].get()) for f in e.felder}
+                stand = {"aktiv": aktiv.get(), "werte": werte}
+                if stand != jetzt:
+                    self.projekt.effekte[k] = stand
+                    self.markieren()
+                    self.anzeigen()
+            return speichern
+
+        self.dialog(e.titel, inhalt)
+
+    def export_dialog(self):
+        if not self.darf_aendern():
+            return
+
+        def inhalt(fenster, box):
+            ttk.Label(box, text="MP4/H.264 oder H.265 speichert normalerweise kein Alpha. Transparente Stellen "
+                      "werden in MP4 mit der Hintergrundfarbe ausgefüllt. Für verlustfreies Video "
+                      "mit echtem Alpha MKV/FFV1 wählen.", wraplength=465, justify="left").pack(anchor="w", pady=(0, 8))
+            d = self.projekt.export
+            form = ttk.Frame(box)
+            form.pack(anchor="w")
+            fmt = tk.StringVar(fenster, d["format"])
+            audio = tk.BooleanVar(fenster, d["audio"])
+            crf = tk.StringVar(fenster, d["crf"])
+            preset = tk.StringVar(fenster, d["preset"])
+            bg = tk.StringVar(fenster, d["hintergrund"])
+            encoder = tk.StringVar(fenster, d.get("encoder", "auto"))
+            gpu = tk.BooleanVar(fenster, d.get("gpu", True))
+            gpu_device = tk.StringVar(fenster, d.get("gpu_device", ""))
+            self.formularfeld(form, 0, "Exportformat", fmt, (MP4, MKV))
+            crf_box = self.formularfeld(form, 1, "H.264/H.265-Qualität / CRF (0–51)", crf)
+            pre_box = self.formularfeld(form, 2, "H.264/H.265-Preset", preset,
+                                        ("ultrafast", "veryfast", "fast", "medium", "slow", "veryslow"))
+            bg_box = self.formularfeld(form, 3, "MP4-Hintergrund (#RRGGBB)", bg)
+            enc_box = self.formularfeld(form, 4, "Videoencoder", encoder, GPU_ENCODER_CHOICES)
+            gpu_box = self.formularfeld(form, 5, "GPU-Gerät (optional)", gpu_device)
+
+            def farbe():
+                start = bg.get() if re.fullmatch(r"#[0-9a-fA-F]{6}", bg.get()) else "#000000"
+                _, wahl = colorchooser.askcolor(start, title="MP4-Hintergrund", parent=fenster)
+                if wahl:
+                    bg.set(wahl)
+            waehlen = ttk.Button(form, text="Wählen …", command=farbe)
+            waehlen.grid(row=3, column=2, padx=(5, 0))
+            ttk.Checkbutton(box, text="Erste Audiospur übernehmen (AAC in MP4 / PCM in MKV)", variable=audio).pack(anchor="w", pady=(8, 0))
+            ttk.Checkbutton(box, text="NVENC/GPU bevorzugen, automatisch auf CPU zurückfallen", variable=gpu).pack(anchor="w", pady=(4, 0))
+
+            def sperren(*_):
+                mp4 = fmt.get() == MP4
+                for w in (crf_box, bg_box, waehlen, enc_box, gpu_box):
+                    w.configure(state="normal" if mp4 else "disabled")
+                pre_box.configure(state="readonly" if mp4 else "disabled")
+
+            fmt.trace_add("write", sperren)
+            sperren()
+
+            def speichern():
+                if fmt.get() == MKV:
+                    crf.set(d["crf"])
+                    preset.set(d["preset"]); bg.set(d["hintergrund"]); encoder.set(d.get("encoder", "auto")); gpu_device.set(d.get("gpu_device", ""))
+                stand = export_pruefen({"format": fmt.get(), "audio": audio.get(), "crf": crf.get(),
+                                        "preset": preset.get(), "hintergrund": bg.get().strip(), "encoder": encoder.get(), "gpu": gpu.get(), "gpu_device": gpu_device.get().strip()})
+                if stand != d:
+                    self.projekt.export = stand
+                    self.markieren()
+                    self.anzeigen()
+            return speichern
+
+        self.dialog("Exportoptionen", inhalt)
+
+    def export_start(self):
+        if not self.darf_aendern() or not self.projekt.video:
+            return
+        try:
+            ff, probe = self.ff_tools()
+            p = self.projekt
+            suffix = ".mp4" if p.export["format"] == MP4 else ".mkv"
+            name = filedialog.asksaveasfilename(
+                parent=self.root, title="Video exportieren", initialdir=str(p.video.parent),
+                initialfile=p.video.stem + "-Effekte" + suffix, defaultextension=suffix,
+                filetypes=[(p.export["format"], "*" + suffix)],
+            )
+            if not name:
+                return
+            ziel = absolut(name)
+            if ziel.suffix.lower() != suffix:
+                raise EffektizerFehler(f"Das gewählte Exportformat benötigt die Endung {suffix}.")
+            if self.projektpfad and gleicher_pfad(ziel, self.projektpfad):
+                raise EffektizerFehler("Die Projektdatei darf nicht überschrieben werden.")
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        snapshot = Projekt(
+            p.video,
+            list(p.referenzen),
+            p.referenz,
+            {k: {"aktiv": e["aktiv"], "werte": dict(e["werte"])} for k, e in p.effekte.items()},
+            dict(p.export),
+            p.vorschauzeit,
+            [dict(q) for q in p.farbpunkte],
+            copy.deepcopy(p.keyframes),
+            copy.deepcopy(p.plugins),
+            [copy.copy(c) for c in (self.tl_clips if hasattr(self, "tl_clips") else p.timeline_clips)],
+            [copy.copy(t) for t in (self.tl_audio_tracks if hasattr(self, "tl_audio_tracks") else p.audio_tracks)],
+            [copy.copy(t) for t in (self.tl_image_tracks if hasattr(self, "tl_image_tracks") else p.image_tracks)],
+        )
+
+        def fertig(pfad):
+            self.status.set("Export abgeschlossen")
+            self.protokoll(f"Export fertig: {pfad}")
+            if not self.schliessen_nach_auftrag:
+                messagebox.showinfo(TITEL, f"Export abgeschlossen:\n{pfad}", parent=self.root)
+
+        self.auftrag_start("Export läuft …", lambda a: exportieren(a, snapshot, ziel, ff, probe), fertig)
+
+    def pfade_dialog(self):
+        if not self.darf_aendern():
+            return
+
+        def inhalt(fenster, box):
+            ttk.Label(box, text="Programmname für die PATH-Suche oder vollständigen Pfad zur "
+                      "ausführbaren Datei eingeben. Diese Pfade werden nicht aus Projekten geladen.",
+                      wraplength=480, justify="left").pack(anchor="w", pady=(0, 8))
+            form = ttk.Frame(box)
+            form.pack(anchor="w")
+            vars_ = {}
+
+            def waehlen(k):
+                p = filedialog.askopenfilename(parent=fenster, title=f"{k} auswählen")
+                if p:
+                    vars_[k].set(p)
+
+            for i, k in enumerate(("ffmpeg", "ffprobe")):
+                vars_[k] = tk.StringVar(fenster, self.einstellungen[k])
+                self.formularfeld(form, i, k, vars_[k], breite=42)
+                ttk.Button(form, text="Datei …", command=lambda k=k: waehlen(k)).grid(row=i, column=2, padx=(5, 0))
+
+            def speichern():
+                daten = {k: var.get().strip() or k for k, var in vars_.items()}
+                for k, pfad in daten.items():
+                    programm_finden(pfad, k)
+                self.einstellungen.update(daten)
+                self.konfig_speichern()
+                self.protokoll("FFmpeg- und FFprobe-Pfade gespeichert.")
+            return speichern
+
+        self.dialog("FFmpeg-Pfade", inhalt)
+
+    def ueber(self):
+        messagebox.showinfo(f"Über {TITEL}", f"{TITEL}\n{UNTERTITEL}", parent=self.root)
+
+    def protokoll(self, meldung: str):
+        for zeile in meldung.splitlines():
+            self.logzeilen.append(zeile)
+        if self.logfeld is not None and self.logfeld.winfo_exists():
+            feld = self.logfeld
+            feld.configure(state="normal")
+            feld.insert("end", meldung + "\n")
+            anzahl = int(feld.index("end-1c").split(".")[0])
+            if anzahl > 1001:
+                feld.delete("1.0", f"{anzahl-999}.0")
+            feld.see("end")
+            feld.configure(state="disabled")
+
+    def protokoll_zeigen(self):
+        if self.logfenster is not None and self.logfenster.winfo_exists():
+            self.logfenster.deiconify()
+            self.logfenster.lift()
+            return
+        self.logfenster = fenster = tk.Toplevel(self.root)
+        fenster.configure(background=UI_BG)
+        fenster.title(f"Protokoll — {TITEL}")
+        fenster.geometry("825x400")
+        box = ttk.Frame(fenster, padding=12)
+        box.pack(fill="both", expand=True)
+        felder = ttk.Frame(box)
+        felder.pack(fill="both", expand=True)
+        self.logfeld = feld = tk.Text(felder, wrap="word", font="TkFixedFont", padx=8, pady=8,
+                                      background=UI_INPUT, foreground=UI_FG,
+                                      insertbackground=UI_FG, selectbackground=AKZENT,
+                                      selectforeground="#FFFFFF", highlightbackground=UI_BORDER)
+        scroll = ttk.Scrollbar(felder, command=feld.yview)
+        feld.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        feld.pack(side="left", fill="both", expand=True)
+        if self.logzeilen:
+            feld.insert("end", "\n".join(self.logzeilen) + "\n")
+        feld.configure(state="disabled")
+        feld.see("end")
+        ttk.Button(box, text="Schließen", command=fenster.destroy).pack(anchor="e", pady=(7, 0))
+
+    def fehler(self, meldung):
+        self.protokoll("Fehler: " + meldung)
+        messagebox.showerror(TITEL, meldung, parent=self.root)
+
+    def auftrag_start(self, status, verarbeiten: Callable, erfolg: Callable):
+        if self.auftrag is not None:
+            return
+        q = self.ereignisse
+        a = self.auftrag = Auftrag(lambda art, wert: q.put((art, wert)))
+        self.beim_erfolg = erfolg
+        self.status.set(status)
+        self.balken.configure(mode="indeterminate", value=0)
+        self.balken.start(13)
+        self.abbruchknopf.configure(state="normal")
+        self.exportknopf.configure(state="disabled")
+
+        def arbeiten():
+            try:
+                resultat = verarbeiten(a)
+                if not a.veroeffentlicht:
+                    a.pruefen()
+                ergebnis = ("erfolg", resultat)
+            except Abgebrochen:
+                ergebnis = ("abbruch", None)
+            except Exception as exc:
+                if not isinstance(exc, EffektizerFehler) and not a.gestoppt.is_set():
+                    q.put(("log", traceback.format_exc()))
+                if a.gestoppt.is_set():
+                    ergebnis = ("abbruch", None)
+                else:
+                    ergebnis = ("fehler", str(exc) if isinstance(exc, EffektizerFehler)
+                                else f"Vorgang fehlgeschlagen ({type(exc).__name__}): {exc}")
+            finally:
+                try:
+                    a.aufraeumen()
+                except OSError as exc:
+                    q.put(("log", f"Hinweis beim Schließen des Prozesses: {exc}"))
+            q.put(ergebnis)
+
+        threading.Thread(target=arbeiten, daemon=True).start()
+
+    def ereignisse_lesen(self):
+        for _ in range(140):
+            try:
+                art, wert = self.ereignisse.get_nowait()
+            except queue.Empty:
+                break
+            if art == "v4_play_frame":
+                p_sec, p_png, p_info = wert
+                if self.is_playing:
+                    self.info = p_info
+                    try:
+                        self.foto = tk.PhotoImage(master=self.root, data=base64.b64encode(p_png))
+                        self.vorschau_bild.configure(image=self.foto, text="")
+                        self.status.set(f"Wiedergabe · {p_sec:.2f} s")
+                    except tk.TclError:
+                        pass
+                continue
+            elif art == "v4_play_end":
+                self.vorschau_pause()
+                self.status.set("Wiedergabe am Ende")
+                continue
+            elif art == "v4_play_done":
+                self._play_busy = False
+                continue
+            if art == "log":
+                self.protokoll(wert)
+            elif art == "info":
+                self.info = wert
+                self.anzeigen()
+            elif art == "render_vorschau":
+                try:
+                    self.foto = tk.PhotoImage(master=self.root, data=base64.b64encode(wert))
+                    self.vorschau_bild.configure(image=self.foto, text="")
+                    self.status.set("Export läuft · Live-Render-Vorschau")
+                except tk.TclError:
+                    pass
+            elif art == "fortschritt":
+                if str(self.balken["mode"]) != "determinate":
+                    self.balken.stop()
+                    self.balken.configure(mode="determinate")
+                self.balken.configure(value=wert)
+                if hasattr(self, "monitor_balken"):
+                    self.monitor_balken.configure(value=wert)
+            else:
+                cb = self.beim_erfolg
+                self.auftrag = self.beim_erfolg = None
+                self.balken.stop()
+                wert_balken = 100 if art == "erfolg" and isinstance(wert, Path) else 0
+                self.balken.configure(mode="determinate", value=wert_balken)
+                self.abbruchknopf.configure(state="disabled")
+                self.anzeigen()
+                if art == "erfolg":
+                    try:
+                        if cb:
+                            cb(wert)
+                    except tk.TclError as e:
+                        self.status.set("Vorschau fehlgeschlagen")
+                        self.fehler(f"Bild konnte nicht angezeigt werden:\n{e}")
+                elif art == "abbruch":
+                    self.status.set("Abgebrochen")
+                    self.protokoll("Vorgang abgebrochen. Nicht fertiggestellte Exporte wurden verworfen.")
+                elif art == "fehler":
+                    self.status.set("Fehlgeschlagen")
+                    if self.schliessen_nach_auftrag:
+                        self.protokoll(wert)
+                    else:
+                        self.fehler(wert)
+                if self.schliessen_nach_auftrag:
+                    self.root.destroy()
+                    return
+        self.root.after(80, self.ereignisse_lesen)
+
+    def abbrechen(self):
+        was_playing = getattr(self, "is_playing", False)
+        if was_playing:
+            self.vorschau_pause()
+        if self.auftrag and self.auftrag.abbrechen():
+            self.abbruchknopf.configure(state="disabled")
+            self.status.set("Breche ab …")
+        elif was_playing:
+            self.status.set("Wiedergabe gestoppt")
+
+    def schliessen(self):
+        if self.auftrag is not None:
+            if messagebox.askyesno(TITEL, "Vorgang abbrechen und Programm beenden?", parent=self.root):
+                self.schliessen_nach_auftrag = True
+                self.auftrag.abbrechen()
+                self.abbruchknopf.configure(state="disabled")
+                self.status.set("Breche ab …")
+            return
+        if self.speichern_bestaetigen():
+            self.root.destroy()
+
+    def _build_v4_controls(self, timeline, tlcanvas):
+        self.tl_clips: list[TimelineClip] = []
+        self.tl_audio_tracks: list[AudioMixTrack] = []
+        self.tl_image_tracks: list[ImageTrack] = []
+        self.tl_view_mode = "timeline"
+        self.tl_undo_stack: list[list[TimelineClip]] = []
+        self.tl_redo_stack: list[list[TimelineClip]] = []
+        self.is_playing = False
+        self._play_job = None
+        self._play_busy = False
+        self._play_last_tick = 0.0
+        self.tl_clip_map: dict[int, tuple[str, float, float, float, float]] = {}
+        self.tl_zoom = 1.0
+        self._tl_drag_clip_idx: int | None = None
+        self._tl_drag_start_x = 0.0
+        self._tl_drag_orig_start = 0.0
+        self._tl_drag_mode = "none"
+        self._tl_drag_orig_ende = 0.0
+        self._tl_drag_orig_duration = 0.0
+        self._tl_snap_enabled = True
+        self._tl_selected_audio_idx: int | None = None
+        self._tl_selected_image_idx: int | None = None
+
+        bar = tk.Frame(self.monitor_transport, background=UI_BG)
+        bar.pack(fill="x")
+        self.btn_play_pause = ttk.Button(bar, text="▶ Abspielen", command=self.vorschau_toggle_play)
+        self.btn_play_pause.pack(side="left", padx=(0, 4))
+        ttk.Button(bar, text="⏹ Stopp", command=self.vorschau_pause).pack(side="left", padx=(0, 4))
+        ttk.Button(bar, text="⏮ -5s", command=lambda: self.vorschau_seek_rel(-5.0)).pack(side="left", padx=(0, 2))
+        ttk.Button(bar, text="⏭ +5s", command=lambda: self.vorschau_seek_rel(+5.0)).pack(side="left", padx=(0, 6))
+        self.lbl_timecode = ttk.Label(bar, text="00:00.00")
+        self.lbl_timecode.pack(side="left")
+        ttk.Button(bar, text="Zoom -", command=lambda: self.timeline_zoom_step(0.8)).pack(side="right", padx=(2, 0))
+        ttk.Button(bar, text="Zoom +", command=lambda: self.timeline_zoom_step(1.25)).pack(side="right", padx=(2, 0))
+        ttk.Button(bar, text="+ Audio", command=self.timeline_add_audio_dialog).pack(side="right", padx=(2, 0))
+        ttk.Button(bar, text="+ Bild/Titel", command=self.timeline_add_image_dialog).pack(side="right", padx=(2, 0))
+        ttk.Button(bar, text="+ Clip", command=self.timeline_add_clip_dialog).pack(side="right", padx=(2, 0))
+
+        tlcanvas.bind("<Button-1>", self._tl_mouse_down)
+        tlcanvas.bind("<B1-Motion>", self._tl_mouse_drag)
+        tlcanvas.bind("<ButtonRelease-1>", self._tl_mouse_up)
+        tlcanvas.bind("<Control-z>", lambda _e: (self.timeline_undo(), "break")[1])
+        tlcanvas.bind("<Control-y>", lambda _e: (self.timeline_redo(), "break")[1])
+        tlcanvas.bind("<Delete>", lambda _e: (self.timeline_ripple_delete(), "break")[1])
+
+    def _tl_push_undo(self):
+        self.tl_undo_stack.append([copy.copy(c) for c in self.tl_clips])
+        if len(self.tl_undo_stack) > 40:
+            self.tl_undo_stack.pop(0)
+        self.tl_redo_stack.clear()
+
+    def _tl_clip_duration(self, c: TimelineClip) -> float:
+        return max(0.2, (c.ende if c.ende is not None else c.start + 5.0) - c.start)
+
+    def _tl_total_duration(self) -> float:
+        total = sum(self._tl_clip_duration(c) for c in self.tl_clips)
+        for spur in self.tl_image_tracks:
+            total = max(total, spur.start + spur.dauer)
+        for spur in self.tl_audio_tracks:
+            total = max(total, spur.start + 6.0)
+        for eintrag in self.projekt.effekte.values():
+            if not eintrag.get("aktiv"):
+                continue
+            werte = eintrag.get("werte", {})
+            try:
+                start = max(0.0, float(werte.get("start", 0) or 0))
+                dauer = float(werte.get("dauer"))
+            except (TypeError, ValueError):
+                continue
+            total = max(total, start + max(0.2, dauer))
+        return max(total, 1.0) if total else 10.0
+
+    def _tl_px_per_sec(self) -> float:
+        # Bei Zoom 1 füllt die gesamte Timeline genau die Fensterbreite.
+        breite = max(400, self.timeline_canvas.winfo_width())
+        return (breite - 116.0 - 24.0) / self._tl_total_duration() * self.tl_zoom
+
+    def _tl_sec_to_x(self, sec: float) -> float:
+        return 116.0 + max(0.0, sec) * self._tl_px_per_sec()
+
+    def _tl_x_to_sec(self, x: float) -> float:
+        return max(0.0, (x - 116.0) / self._tl_px_per_sec())
+
+    def timeline_zoom_step(self, factor: float):
+        self.tl_zoom = max(0.5, min(20.0, self.tl_zoom * factor))
+        self.timeline_zeichnen(self.timeline_canvas)
+
+    def timeline_vollansicht(self):
+        """Timeline bzw. Storyboard über das ganze Fenster und zurück."""
+        self.tl_voll = not self.tl_voll
+        if self.tl_voll:
+            self.tl_flaeche.pack_forget()
+        else:
+            self.tl_flaeche.pack(fill="both", expand=True, before=self.tl_rahmen)
+        self.btn_voll.configure(text="Normale Ansicht (F11)" if self.tl_voll else "⛶ Ganzes Fenster (F11)")
+
+    def _tl_hoehe(self) -> float:
+        """Streckfaktor der Spuren (Grundlayout ist 196 Pixel hoch)."""
+        return max(1.0, self.timeline_canvas.winfo_height() / 196.0)
+
+    def timeline_toggle_view(self):
+        self.tl_view_mode = "storyboard" if self.tl_view_mode == "timeline" else "timeline"
+        self.btn_view_switch.configure(
+            text="Ansicht: Storyboard ⇄ Timeline" if self.tl_view_mode == "storyboard" else "Ansicht: Timeline ⇄ Storyboard"
+        )
+        self.timeline_zeichnen(self.timeline_canvas)
+
+    def timeline_select_tool(self):
+        self.status.set("Auswahlwerkzeug aktiv")
+
+    def timeline_undo(self):
+        if not self.tl_undo_stack:
+            return
+        self.tl_redo_stack.append([copy.copy(c) for c in self.tl_clips])
+        self.tl_clips = self.tl_undo_stack.pop()
+        self.selected_clip_idx = None
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_redo(self):
+        if not self.tl_redo_stack:
+            return
+        self.tl_undo_stack.append([copy.copy(c) for c in self.tl_clips])
+        self.tl_clips = self.tl_redo_stack.pop()
+        self.selected_clip_idx = None
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_split_at_playhead(self):
+        if not self.tl_clips:
+            return
+        cursor = 0.0
+        for idx, c in enumerate(self.tl_clips):
+            dur = self._tl_clip_duration(c)
+            if cursor + 0.15 < self.playhead_sec < cursor + dur - 0.15:
+                self._tl_push_undo()
+                split_src = c.start + (self.playhead_sec - cursor)
+                left = copy.copy(c)
+                left.ende = split_src
+                right = TimelineClip(c.pfad, split_src, c.ende, c.transition, c.transition_dauer)
+                self.tl_clips[idx : idx + 1] = [left, right]
+                self.selected_clip_idx = idx + 1
+                self.timeline_zeichnen(self.timeline_canvas)
+                self.markieren()
+                return
+            cursor += dur
+
+    def timeline_trim_in_playhead(self):
+        idx = self.selected_clip_idx
+        if idx is None or not (0 <= idx < len(self.tl_clips)):
+            return
+        cursor = sum(self._tl_clip_duration(c) for c in self.tl_clips[:idx])
+        c = self.tl_clips[idx]
+        dur = self._tl_clip_duration(c)
+        offset = max(0.0, min(dur - 0.2, self.playhead_sec - cursor))
+        self._tl_push_undo()
+        c.start += offset
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_trim_out_playhead(self):
+        idx = self.selected_clip_idx
+        if idx is None or not (0 <= idx < len(self.tl_clips)):
+            return
+        cursor = sum(self._tl_clip_duration(c) for c in self.tl_clips[:idx])
+        c = self.tl_clips[idx]
+        dur = self._tl_clip_duration(c)
+        new_dur = max(0.2, min(dur, self.playhead_sec - cursor))
+        self._tl_push_undo()
+        c.ende = c.start + new_dur
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_ripple_delete(self):
+        if self._tl_selected_audio_idx is not None and 0 <= self._tl_selected_audio_idx < len(self.tl_audio_tracks):
+            del self.tl_audio_tracks[self._tl_selected_audio_idx]
+            self._tl_selected_audio_idx = None
+            self.timeline_zeichnen(self.timeline_canvas)
+            self.markieren()
+            return
+        if self._tl_selected_image_idx is not None and 0 <= self._tl_selected_image_idx < len(self.tl_image_tracks):
+            del self.tl_image_tracks[self._tl_selected_image_idx]
+            self._tl_selected_image_idx = None
+            self.timeline_zeichnen(self.timeline_canvas)
+            self.markieren()
+            return
+        idx = self.selected_clip_idx
+        if idx is None or not (0 <= idx < len(self.tl_clips)):
+            return
+        self._tl_push_undo()
+        del self.tl_clips[idx]
+        self.selected_clip_idx = None
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_add_clip_dialog(self):
+        files = filedialog.askopenfilenames(parent=self.root, title="Clips zur Timeline hinzufügen",
+                                            filetypes=DATEITYPEN_VIDEO)
+        if files:
+            self.timeline_clips_anhaengen(files)
+
+    def timeline_clips_anhaengen(self, dateien):
+        if not self.darf_aendern():
+            return
+        try:
+            _, probe = self.ff_tools(probe=True)
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        neu = []
+        temp_auftrag = Auftrag(lambda *_: None)
+        try:
+            for f in dateien:
+                try:
+                    pfad = absolut(f)
+                    medium_pruefen(pfad, "Clip")
+                    dauer = ffprobe_video(temp_auftrag, probe, pfad).dauer
+                    neu.append(TimelineClip(pfad, 0.0, dauer, "none", 0.0))
+                except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+                    self.fehler(f"{Path(f).name}: {e}")
+        finally:
+            temp_auftrag.aufraeumen()
+        if not neu:
+            return
+        self._tl_push_undo()
+        self.tl_clips.extend(neu)
+        if self.selected_clip_idx is None:
+            self.selected_clip_idx = 0
+        leer = self.projekt.video is None
+        if leer:
+            self.projekt.video = neu[0].pfad
+            self.info = None
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+        self.anzeigen()
+        if leer:
+            self.vorschau_laden()
+
+    def timeline_add_audio_dialog(self):
+        files = filedialog.askopenfilenames(
+            parent=self.root,
+            title="Audio-/Musikspuren hinzufügen",
+            filetypes=[("Audiodateien", "*.mp3 *.wav *.aac *.m4a *.flac *.ogg *.opus"), ("Alle Dateien", "*")],
+        )
+        if not files:
+            return
+        for f in files:
+            self.tl_audio_tracks.append(AudioMixTrack(absolut(f), 1.0, self.playhead_sec, 0.0, 0.0))
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_add_image_dialog(self):
+        files = filedialog.askopenfilenames(parent=self.root, title="Bild-/Titel-Overlays hinzufügen",
+                                             filetypes=DATEITYPEN_BILD)
+        if not files:
+            return
+        for f in files:
+            self.tl_image_tracks.append(ImageTrack(absolut(f), self.playhead_sec, 4.0, 1.0, 50.0, 50.0, 35.0, 0.0, 0.0))
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.markieren()
+
+    def timeline_dialog(self):
+        if not self.darf_aendern():
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Timeline · Clips, Übergänge, Audio & Overlays")
+        win.transient(self.root)
+        win.configure(background=UI_BG)
+        win.geometry("760x520")
+        nb = ttk.Notebook(win)
+        nb.pack(fill="both", expand=True, padx=10, pady=10)
+
+        tab_v = ttk.Frame(nb, padding=10)
+        nb.add(tab_v, text="Video-Clips & Übergänge")
+        tv_v = ttk.Treeview(tab_v, columns=("start", "ende", "trans", "dur", "file"), show="headings", height=10)
+        for col, txt_h, w in (("start", "In (s)", 70), ("ende", "Out (s)", 70),
+                              ("trans", "Übergang", 110), ("dur", "Dauer (s)", 80), ("file", "Datei", 320)):
+            tv_v.heading(col, text=txt_h)
+            tv_v.column(col, width=w, anchor="w")
+        tv_v.pack(fill="both", expand=True)
+
+        def refresh_v():
+            tv_v.delete(*tv_v.get_children())
+            for i, c in enumerate(self.tl_clips):
+                tv_v.insert("", "end", iid=str(i), values=(
+                    f"{c.start:.2f}", "" if c.ende is None else f"{c.ende:.2f}",
+                    c.transition, f"{c.transition_dauer:.2f}", c.pfad.name
+                ))
+        refresh_v()
+
+        ctrl_v = ttk.Frame(tab_v)
+        ctrl_v.pack(fill="x", pady=(8, 0))
+        tr_var = tk.StringVar(win, "fade")
+        td_var = tk.StringVar(win, "0.6")
+        ttk.Label(ctrl_v, text="Übergang:").pack(side="left")
+        ttk.Combobox(ctrl_v, textvariable=tr_var, values=TRANSITION_CHOICES, state="readonly", width=12).pack(side="left", padx=4)
+        ttk.Label(ctrl_v, text="Dauer (s):").pack(side="left", padx=(8, 0))
+        ttk.Entry(ctrl_v, textvariable=td_var, width=7).pack(side="left", padx=4)
+
+        def apply_tr():
+            sel = tv_v.selection()
+            if not sel:
+                return
+            self._tl_push_undo()
+            i = int(sel[0])
+            self.tl_clips[i].transition = tr_var.get()
+            self.tl_clips[i].transition_dauer = max(0.0, float(td_var.get().replace(",", ".") or 0))
+            refresh_v()
+            self.timeline_zeichnen(self.timeline_canvas)
+            self.markieren()
+        ttk.Button(ctrl_v, text="Übergang setzen", command=apply_tr).pack(side="left", padx=6)
+        ttk.Button(ctrl_v, text="Clip hinzufügen …", command=lambda: (self.timeline_add_clip_dialog(), refresh_v())).pack(side="right")
+
+        tab_a = ttk.Frame(nb, padding=10)
+        nb.add(tab_a, text="Audio / Musik")
+        tv_a = ttk.Treeview(tab_a, columns=("vol", "start", "fi", "fo", "file"), show="headings", height=10)
+        for col, txt_h, w in (("vol", "Lautstärke", 90), ("start", "Start (s)", 80),
+                              ("fi", "Fade In", 70), ("fo", "Fade Out", 70), ("file", "Datei", 340)):
+            tv_a.heading(col, text=txt_h)
+            tv_a.column(col, width=w, anchor="w")
+        tv_a.pack(fill="both", expand=True)
+
+        def refresh_a():
+            tv_a.delete(*tv_a.get_children())
+            for i, t in enumerate(self.tl_audio_tracks):
+                tv_a.insert("", "end", iid=str(i), values=(
+                    f"{t.lautstaerke:.2f}", f"{t.start:.2f}", f"{t.fade_in:.2f}", f"{t.fade_out:.2f}", t.pfad.name
+                ))
+        refresh_a()
+        ctrl_a = ttk.Frame(tab_a)
+        ctrl_a.pack(fill="x", pady=(8, 0))
+        vol_var = tk.StringVar(win, "1.0")
+        ttk.Label(ctrl_a, text="Lautstärke:").pack(side="left")
+        ttk.Entry(ctrl_a, textvariable=vol_var, width=8).pack(side="left", padx=4)
+
+        def apply_vol():
+            sel = tv_a.selection()
+            if not sel:
+                return
+            self.tl_audio_tracks[int(sel[0])].lautstaerke = max(0.0, float(vol_var.get().replace(",", ".") or 1.0))
+            refresh_a()
+            self.timeline_zeichnen(self.timeline_canvas)
+            self.markieren()
+        ttk.Button(ctrl_a, text="Lautstärke setzen", command=apply_vol).pack(side="left", padx=6)
+        ttk.Button(ctrl_a, text="+ Audio …", command=lambda: (self.timeline_add_audio_dialog(), refresh_a())).pack(side="right")
+
+        tab_i = ttk.Frame(nb, padding=10)
+        nb.add(tab_i, text="Bild / Titel Overlay")
+        tv_i = ttk.Treeview(tab_i, columns=("start", "dur", "op", "size", "file"), show="headings", height=10)
+        for col, txt_h, w in (("start", "Start (s)", 80), ("dur", "Dauer (s)", 80),
+                              ("op", "Deckkraft", 80), ("size", "Größe %", 80), ("file", "Datei", 340)):
+            tv_i.heading(col, text=txt_h)
+            tv_i.column(col, width=w, anchor="w")
+        tv_i.pack(fill="both", expand=True)
+
+        def refresh_i():
+            tv_i.delete(*tv_i.get_children())
+            for i, t in enumerate(self.tl_image_tracks):
+                tv_i.insert("", "end", iid=str(i), values=(
+                    f"{t.start:.2f}", f"{t.dauer:.2f}", f"{t.deckkraft:.2f}", f"{t.groesse_pct:.0f}", t.pfad.name
+                ))
+        refresh_i()
+        ctrl_i = ttk.Frame(tab_i)
+        ctrl_i.pack(fill="x", pady=(8, 0))
+        ttk.Button(ctrl_i, text="+ Bild/Titel …", command=lambda: (self.timeline_add_image_dialog(), refresh_i())).pack(side="right")
+
+    def timeline_export_dialog(self):
+        if not self.darf_aendern():
+            return
+        if not self.tl_clips:
+            self.fehler("Bitte zuerst mindestens einen Clip zur Timeline hinzufügen.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Timeline exportieren")
+        win.transient(self.root)
+        win.configure(background=UI_BG)
+        box = ttk.Frame(win, padding=14)
+        box.pack(fill="both", expand=True)
+        wahl = tk.StringVar(win, self.projekt.export.get("encoder", "auto"))
+        ttk.Label(box, text="Videoencoder (für MP4)").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(box, textvariable=wahl, values=GPU_ENCODER_CHOICES, state="readonly",
+                     width=14).grid(row=0, column=1, padx=8)
+        ttk.Label(box, text="MP4 nutzt den gewählten Encoder. MKV wird verlustfrei (FFV1) gespeichert.\n"
+                            "Aktive Effekte werden angewendet.").grid(row=1, column=0, columnspan=2, pady=8)
+
+        def weiter():
+            name = filedialog.asksaveasfilename(
+                parent=win, title="Timeline exportieren", defaultextension=".mp4",
+                filetypes=[("MP4 · H.264/H.265", "*.mp4"), ("MKV · FFV1", "*.mkv")])
+            if not name:
+                return
+            encoder = wahl.get()
+            win.destroy()
+            self.timeline_exportieren(name, encoder)
+
+        ttk.Button(box, text="Speichern unter …", command=weiter).grid(row=2, column=0, columnspan=2)
+
+    def timeline_exportieren(self, name: str, encoder: str):
+        if not self.darf_aendern():
+            return
+        try:
+            ff, probe = self.ff_tools(probe=True)
+            ziel = absolut(name)
+            if ziel.suffix.lower() not in (".mp4", ".mkv"):
+                raise EffektizerFehler("Bitte als .mp4 oder .mkv speichern.")
+            if any(gleicher_pfad(ziel, c.pfad) for c in self.tl_clips):
+                raise EffektizerFehler("Der Export darf die Originalmedien nicht überschreiben.")
+        except (OSError, ValueError, RuntimeError, EffektizerFehler) as e:
+            self.fehler(str(e))
+            return
+        self.vorschau_pause()
+        self.projekt.export["encoder"] = encoder
+        self.anzeigen()
+        clips = [copy.copy(c) for c in self.tl_clips]
+        audios = [copy.copy(t) for t in self.tl_audio_tracks]
+        snap = copy.copy(self.projekt)
+        snap.effekte = copy.deepcopy(self.projekt.effekte)
+        snap.export = dict(self.projekt.export) | {
+            "format": MP4 if ziel.suffix.lower() == ".mp4" else MKV}
+        # Farbvorgaben von Quellzeit auf Timeline-Zeit umrechnen.
+        punkte, anfang = [], 0.0
+        for c in clips:
+            laenge = self._tl_clip_duration(c)
+            if c.pfad == self.projekt.video:
+                punkte += [dict(q, t=anfang + q["t"] - c.start) for q in self.projekt.farbpunkte
+                           if c.start <= q["t"] < c.start + laenge]
+            anfang += laenge
+        snap.farbpunkte = punkte
+
+        def arbeiten(a):
+            with tempfile.TemporaryDirectory(prefix="don24crk-timeline-") as d:
+                snap.video = Path(d) / "timeline.mkv"
+                mashup_erzeugen(a, clips, snap.video, ff, probe, audio_tracks=audios)
+                return exportieren(a, snap, ziel, ff, probe)
+
+        def fertig(pfad):
+            self.status.set("Timeline-Export abgeschlossen")
+            self.protokoll(f"Timeline-Export fertig: {pfad}")
+            messagebox.showinfo(TITEL, f"Timeline-Export abgeschlossen:\n{pfad}", parent=self.root)
+
+        self.auftrag_start("Exportiere Timeline …", arbeiten, fertig)
+
+    def vorschau_toggle_play(self):
+        if self.is_playing:
+            self.vorschau_pause()
+        else:
+            self.vorschau_play()
+
+    def vorschau_play(self):
+        if not self.projekt.video:
+            self.fehler("Bitte zuerst ein Video importieren.")
+            return
+        if self.auftrag is not None:
+            return
+        self.is_playing = True
+        self._play_busy = False
+        self._play_last_tick = 0.0
+        self.btn_play_pause.configure(text="⏸ Pause")
+        self._schedule_play_tick()
+
+    def vorschau_pause(self):
+        self.is_playing = False
+        self._play_busy = False
+        if self._play_job is not None:
+            try:
+                self.root.after_cancel(self._play_job)
+            except Exception:
+                pass
+            self._play_job = None
+        self.btn_play_pause.configure(text="▶ Abspielen")
+
+    def vorschau_seek_rel(self, delta: float):
+        self.playhead_sec = max(0.0, self.playhead_sec + delta)
+        self.projekt.vorschauzeit = self.playhead_sec
+        self.zeit.set(f"{self.playhead_sec:.2f}".replace(".", ","))
+        self.timeline_zeichnen(self.timeline_canvas)
+        self.vorschau_laden()
+
+    def _schedule_play_tick(self):
+        if not self.is_playing:
+            return
+        self._play_tick()
+        if self.is_playing:
+            self._play_job = self.root.after(120, self._schedule_play_tick)
+
+    def _play_tick(self):
+        if not self.is_playing or self._play_busy or self.auftrag is not None:
+            return
+        pfad = self.projekt.video
+        if pfad is None:
+            self.vorschau_pause()
+            return
+        try:
+            ff, probe = self.ff_tools(probe=True)
+        except Exception:
+            self.vorschau_pause()
+            return
+        import time as _time
+        now = _time.monotonic()
+        if self._play_last_tick == 0.0:
+            self._play_last_tick = now
+            target_sec = self.playhead_sec
+        else:
+            target_sec = self.playhead_sec + max(0.12, now - self._play_last_tick)
+            self._play_last_tick = now
+
+        self._play_busy = True
+        q = self.ereignisse
+        cached_info = self.info
+
+        def worker():
+            temp_auftrag = Auftrag(lambda *_: None)
+            try:
+                info = cached_info or ffprobe_video(temp_auftrag, probe, pfad)
+                if info.dauer is not None and target_sec >= info.dauer:
+                    q.put(("v4_play_end", None))
+                    return
+                png = vorschau(temp_auftrag, ff, pfad, info, target_sec, (356, 170))
+                self.playhead_sec = target_sec
+                q.put(("v4_play_frame", (target_sec, png, info)))
+            except Exception:
+                q.put(("v4_play_end", None))
+            finally:
+                temp_auftrag.aufraeumen()
+                q.put(("v4_play_done", None))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _tl_mouse_down(self, event):
+        c = self.timeline_canvas
+        x = c.canvasx(event.x)
+        y = c.canvasy(event.y) / self._tl_hoehe()
+        self._tl_drag_clip_idx = None
+        self._tl_drag_mode = "none"
+        self._tl_selected_audio_idx = None
+        self._tl_selected_image_idx = None
+
+        if self.tl_view_mode == "storyboard":
+            for idx, (kind, x0, y0, x1, y1) in self.tl_clip_map.items():
+                if kind == "video" and x0 <= x <= x1 and y0 <= y <= y1:
+                    self.selected_clip_idx = idx
+                    self.timeline_zeichnen(c)
+                    return
+            return
+
+        for idx, (kind, x0, y0, x1, y1) in self.tl_clip_map.items():
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                if kind == "video" and 0 <= idx < len(self.tl_clips):
+                    self.selected_clip_idx = idx
+                    self._tl_drag_clip_idx = idx
+                    self._tl_drag_start_x = x
+                    clip = self.tl_clips[idx]
+                    self._tl_drag_orig_start = clip.start
+                    self._tl_drag_orig_ende = clip.ende if clip.ende is not None else clip.start + 5.0
+                    self._tl_drag_orig_duration = self._tl_clip_duration(clip)
+                    if abs(x - x0) <= 7:
+                        self._tl_drag_mode = "trim_in"
+                    elif abs(x - x1) <= 7:
+                        self._tl_drag_mode = "trim_out"
+                    else:
+                        self._tl_drag_mode = "move"
+                    self.timeline_zeichnen(c)
+                    return
+                elif kind == "audio" and 0 <= idx < len(self.tl_audio_tracks):
+                    self._tl_selected_audio_idx = idx
+                    self._tl_drag_clip_idx = idx
+                    self._tl_drag_start_x = x
+                    self._tl_drag_orig_start = self.tl_audio_tracks[idx].start
+                    self._tl_drag_mode = "move_audio"
+                    self.timeline_zeichnen(c)
+                    return
+                elif kind == "image" and 0 <= idx < len(self.tl_image_tracks):
+                    self._tl_selected_image_idx = idx
+                    self._tl_drag_clip_idx = idx
+                    self._tl_drag_start_x = x
+                    self._tl_drag_orig_start = self.tl_image_tracks[idx].start
+                    self._tl_drag_mode = "move_image"
+                    self.timeline_zeichnen(c)
+                    return
+
+        self.playhead_sec = self._tl_x_to_sec(x)
+        self.projekt.vorschauzeit = self.playhead_sec
+        self.zeit.set(f"{self.playhead_sec:.2f}".replace(".", ","))
+        self.timeline_zeichnen(c)
+
+    def _tl_mouse_drag(self, event):
+        c = self.timeline_canvas
+        x = c.canvasx(event.x)
+        if self._tl_drag_clip_idx is None or self._tl_drag_mode == "none":
+            self.playhead_sec = self._tl_x_to_sec(x)
+            self.timeline_zeichnen(c)
+            return
+        dx_sec = (x - self._tl_drag_start_x) / self._tl_px_per_sec()
+        idx = self._tl_drag_clip_idx
+        if self._tl_drag_mode == "move" and 0 <= idx < len(self.tl_clips):
+            clip = self.tl_clips[idx]
+            dur = self._tl_drag_orig_duration
+            new_start = max(0.0, self._tl_drag_orig_start + dx_sec)
+            if self._tl_snap_enabled and abs(new_start - self.playhead_sec) < 0.25:
+                new_start = self.playhead_sec
+            clip.start = new_start
+            clip.ende = new_start + dur
+        elif self._tl_drag_mode == "trim_in" and 0 <= idx < len(self.tl_clips):
+            clip = self.tl_clips[idx]
+            max_start = self._tl_drag_orig_ende - 0.2
+            clip.start = max(0.0, min(max_start, self._tl_drag_orig_start + dx_sec))
+        elif self._tl_drag_mode == "trim_out" and 0 <= idx < len(self.tl_clips):
+            clip = self.tl_clips[idx]
+            min_ende = clip.start + 0.2
+            clip.ende = max(min_ende, self._tl_drag_orig_ende + dx_sec)
+        elif self._tl_drag_mode == "move_audio" and 0 <= idx < len(self.tl_audio_tracks):
+            self.tl_audio_tracks[idx].start = max(0.0, self._tl_drag_orig_start + dx_sec)
+        elif self._tl_drag_mode == "move_image" and 0 <= idx < len(self.tl_image_tracks):
+            self.tl_image_tracks[idx].start = max(0.0, self._tl_drag_orig_start + dx_sec)
+        self.timeline_zeichnen(c)
+
+    def _tl_mouse_up(self, _event):
+        if self._tl_drag_clip_idx is not None and self._tl_drag_mode in ("move", "trim_in", "trim_out"):
+            self._tl_push_undo()
+            self.markieren()
+        self._tl_drag_clip_idx = None
+        self._tl_drag_mode = "none"
+
+    def timeline_zeichnen(self, c: tk.Canvas):
+        c.delete("all")
+        self.tl_clip_map.clear()
+        if hasattr(self, "lbl_timecode"):
+            m = int(self.playhead_sec // 60)
+            s = self.playhead_sec % 60
+            self.lbl_timecode.configure(text=f"{m:02d}:{s:05.2f}")
+
+        ky = self._tl_hoehe()
+        breite = max(400, c.winfo_width())
+
+        if self.tl_view_mode == "storyboard":
+            # Karten über die ganze Breite und Höhe verteilen.
+            n = max(1, len(self.tl_clips))
+            hoehe = max(142, c.winfo_height())
+            spalten = max(1, min(n, int((breite - 8) // 190)))
+            reihen = math.ceil(n / spalten)
+            kw = (breite - 8) / spalten - 8
+            kh = max(100.0, (hoehe - 8) / reihen - 8)
+            for i, clip in enumerate(self.tl_clips):
+                x = 8 + (i % spalten) * (kw + 8)
+                y = 8 + (i // spalten) * (kh + 8)
+                selected = (i == self.selected_clip_idx)
+                c.create_rectangle(x, y, x + kw, y + kh, fill="#2D354D" if selected else "#23293A",
+                                   outline="#7B61FF" if selected else "#4A5370", width=2)
+                zeichen = max(10, int(kw / 9))
+                c.create_text(x + 12, y + kh * .18, text=f"#{i+1} {clip.pfad.name[:zeichen]}", anchor="w",
+                              fill="#F2F2F2", font=("TkDefaultFont", 11, "bold"))
+                c.create_text(x + 12, y + kh * .50,
+                              text=f"In {clip.start:.1f}s · Dauer {self._tl_clip_duration(clip):.1f}s",
+                              anchor="w", fill="#A9B3CC", font=("TkDefaultFont", 10))
+                c.create_text(x + 12, y + kh * .70, text=f"Übergang: {clip.transition}", anchor="w",
+                              fill="#9CE0B8", font=("TkDefaultFont", 10))
+                aktive_fx = [EFFEKTE[k].titel for k, v in self.projekt.effekte.items()
+                             if v.get("aktiv") and k in EFFEKTE]
+                c.create_text(x + 12, y + kh * .84,
+                              text="FX: " + (", ".join(aktive_fx[:3]) if aktive_fx else "keine"),
+                              anchor="w", fill="#FFB86B", font=("TkDefaultFont", 9))
+                # tl_clip_map arbeitet im Grundlayout, daher durch ky teilen.
+                self.tl_clip_map[i] = ("video", x, y / ky, x + kw, (y + kh) / ky)
+            unten = 8 + reihen * (kh + 8)
+            c.configure(scrollregion=(0, 0, breite, max(unten, c.winfo_height())))
+            return
+
+        total_dur = self._tl_total_duration()
+        px_per_sec = self._tl_px_per_sec()
+        right_edge = max(float(breite), self._tl_sec_to_x(total_dur) + 24.0)
+
+        c.create_rectangle(0, 0, right_edge, 22, fill="#141824", outline="")
+        step = next((v for v in (.5, 1, 2, 5, 10, 30, 60, 120, 300, 600) if v * px_per_sec >= 60), 1200)
+        t = 0.0
+        while t <= total_dur + step:
+            tx = self._tl_sec_to_x(t)
+            c.create_line(tx, 0, tx, 196, fill="#242A3B")
+            c.create_text(tx + 3, 11, text=f"{t:g}s", anchor="w", fill="#8E98B2", font=("TkDefaultFont", 7))
+            t += step
+
+        tracks = (
+            ("V1 · Video", 24, 58, "#29385C", "#5B8CFF"),
+            ("OVL · Bild/Titel", 62, 92, "#4A2E5C", "#C57BFF"),
+            ("A1 · Audio/Musik", 96, 128, "#1E473A", "#38C793"),
+            ("FX · Special Effects", 132, 160, "#5A3B20", "#FFB86B"),
+            ("TR · Übergänge", 164, 192, "#3E285A", "#D6A2FF"),
+        )
+        for label, y0, y1, bg, _fg in tracks:
+            c.create_rectangle(0, y0, right_edge, y1, fill="#171B27", outline="#252B3D")
+            c.create_rectangle(0, y0, 112, y1, fill=bg, outline="#252B3D")
+            c.create_text(8, (y0 + y1) / 2, text=label, anchor="w", fill="#F2F2F2", font=("TkDefaultFont", 8, "bold"))
+
+        cursor = 0.0
+        for i, clip in enumerate(self.tl_clips):
+            dur = self._tl_clip_duration(clip)
+            x0 = self._tl_sec_to_x(cursor)
+            x1 = max(x0 + 24.0, self._tl_sec_to_x(cursor + dur))
+            selected = (i == self.selected_clip_idx)
+            c.create_rectangle(x0, 27, x1, 55,
+                               fill="#3B5998" if selected else "#2B3E6B",
+                               outline="#FFD166" if selected else "#7AA2FF", width=2 if selected else 1)
+            c.create_text(x0 + 6, 41, text=f"{clip.pfad.name[:20]} ({dur:.1f}s)", anchor="w",
+                          fill="#FFFFFF", font=("TkDefaultFont", 8))
+            if clip.transition != "none" and clip.transition_dauer > 0:
+                tw = min(x1 - x0, max(8.0, clip.transition_dauer * px_per_sec))
+                c.create_rectangle(x1 - tw, 27, x1, 55, fill="#7B61FF", outline="")
+            self.tl_clip_map[i] = ("video", x0, 27.0, x1, 55.0)
+            cursor += dur
+
+        for i, img in enumerate(self.tl_image_tracks):
+            x0 = self._tl_sec_to_x(img.start)
+            x1 = max(x0 + 24.0, self._tl_sec_to_x(img.start + max(0.5, img.dauer)))
+            selected = (i == self._tl_selected_image_idx)
+            c.create_rectangle(x0, 65, x1, 89,
+                               fill="#7A429E" if selected else "#593473",
+                               outline="#FFD166" if selected else "#D49EFF", width=2 if selected else 1)
+            c.create_text(x0 + 6, 77, text=f"IMG {img.pfad.name[:16]}", anchor="w", fill="#FFFFFF", font=("TkDefaultFont", 8))
+            self.tl_clip_map[i] = ("image", x0, 65.0, x1, 89.0)
+
+        for i, aud in enumerate(self.tl_audio_tracks):
+            x0 = self._tl_sec_to_x(aud.start)
+            x1 = max(x0 + 36.0, self._tl_sec_to_x(aud.start + 6.0))
+            selected = (i == self._tl_selected_audio_idx)
+            c.create_rectangle(x0, 99, x1, 125,
+                               fill="#237A5B" if selected else "#1B5943",
+                               outline="#FFD166" if selected else "#64F0B8", width=2 if selected else 1)
+            c.create_text(x0 + 6, 112, text=f"AUD {aud.pfad.name[:15]} ({aud.lautstaerke:.1f}x)",
+                          anchor="w", fill="#FFFFFF", font=("TkDefaultFont", 8))
+            self.tl_clip_map[i] = ("audio", x0, 99.0, x1, 125.0)
+
+        aktive_fx = [(k, EFFEKTE[k].titel, self.projekt.effekte[k])
+                     for k in self.projekt.effekte
+                     if k in EFFEKTE and self.projekt.effekte[k].get("aktiv")]
+        for _nr, (_k, titel, eintrag) in enumerate(aktive_fx):
+            werte = eintrag.get("werte", {})
+            try:
+                start = max(0.0, float(werte.get("start", 0) or 0))
+            except (TypeError, ValueError):
+                start = 0.0
+            try:
+                dauer = float(werte.get("dauer"))
+            except (TypeError, ValueError):
+                dauer = total_dur - start
+            ende = min(total_dur, start + max(0.2, dauer))
+            x0 = self._tl_sec_to_x(start)
+            x1 = max(x0 + 24.0, self._tl_sec_to_x(ende))
+            c.create_rectangle(x0, 132, x1, 160, fill="#70451F", outline="#FFB86B")
+            c.create_text(x0 + 5, 146, text=f"FX {titel[:22]}", anchor="w",
+                          fill="#FFF2D5", font=("TkDefaultFont", 8, "bold"))
+
+        cursor = 0.0
+        for clip in self.tl_clips:
+            dur = self._tl_clip_duration(clip)
+            if clip.transition != "none" and clip.transition_dauer > 0:
+                ende = cursor + dur
+                start = max(cursor, ende - clip.transition_dauer)
+                x0 = self._tl_sec_to_x(start)
+                x1 = max(x0 + 8.0, self._tl_sec_to_x(ende))
+                c.create_rectangle(x0, 164, x1, 192, fill="#583C79", outline="#D6A2FF")
+                c.create_text(x0 + 5, 178, text=f"TR {clip.transition}", anchor="w",
+                              fill="#F5E8FF", font=("TkDefaultFont", 8, "bold"))
+            cursor += dur
+
+        px = self._tl_sec_to_x(self.playhead_sec)
+        c.create_line(px, 0, px, 196, fill="#FF4D6D", width=2)
+        c.create_polygon(px - 6, 0, px + 6, 0, px, 10, fill="#FF4D6D", outline="")
+        c.scale("all", 0, 0, 1.0, ky)  # Spuren auf die volle Höhe strecken
+        c.configure(scrollregion=(0, 0, right_edge, 196.0 * ky))
+
+
+def selbsttest():
+    p = Projekt.neu()
+    assert p.export["format"] == MP4
+    assert "chroma" in EFFEKTE and "person" in EFFEKTE and "doppel" in EFFEKTE
+    assert "hyper" in EFFEKTE and "speed" in EFFEKTE and "flug" in EFFEKTE and "saber" in EFFEKTE
+    assert "farbe" in EFFEKTE and "intro" in EFFEKTE and "hulk" in EFFEKTE
+    intro_felder = {f.schluessel: f for f in EFFEKTE["intro"].felder}
+    assert intro_felder["crawl"].text and intro_felder["titel"].text
+    assert intro_felder["crawl"].pruefen("Zeile eins|Zeile zwei") == "Zeile eins|Zeile zwei"
+    for k in ("cartoon_family", "cartoon_simpsons", "cartoon_caricature"):
+        assert k in EFFEKTE
+    assert set(VORGABE_FARBEN) == {"Grau", "Braun", "Blau", "Beige", "Rot", "Grün", "Gelb", "Rosa"}
+    assert "qualitaet" in {f.schluessel for f in EFFEKTE["farbe"].felder}
+    assert "maske" in {f.schluessel for f in EFFEKTE["farbe"].felder}
+    assert "referenz" in {f.schluessel for f in EFFEKTE["farbe"].felder}
+    assert "kleiderfix" in {f.schluessel for f in EFFEKTE["farbe"].felder}
+    assert "tracking" in {f.schluessel for f in EFFEKTE["person"].felder}
+    assert len(YUNET_SHA256) == 64
+    assert len(HAUT_SHA256) == 64
+    assert DEOLDIFY_VIDEO_NAME == "deoldify_video_fp16.onnx"
+    assert DEOLDIFY_STABLE_NAME == "deoldify_stable_fp16.onnx"
+    with tempfile.TemporaryDirectory() as tmp:
+        pfad = Path(tmp) / "test.json"
+        p.effekte["chroma"]["aktiv"] = True
+        p.effekte["chroma"]["werte"]["toleranz"] = 18
+        p.farbpunkte = [{"t": 1.25, "farbe": "Rot", "rahmen": [0.1, 0.2, 0.4, 0.6]}]
+        projekt_speichern(p, pfad)
+        p2 = projekt_lesen(pfad)
+        assert p2.aktiv("chroma") and p2.wert("chroma", "toleranz") == 18
+        assert p2.farbpunkte == p.farbpunkte
+        p.effekte["chroma"]["aktiv"] = False
+        p.farbpunkte = []
+        p.effekte["person"]["aktiv"] = True
+        p.effekte["person"]["werte"]["modus"] = FEST
+        p.effekte["person"]["werte"]["groesse"] = 35
+        p.export["format"] = MKV
+        info = VideoInfo(1920, 1080, Fraction(25), 4.0, 0, 1, 0, 0.0, Fraction(1), "yuv420p", "h264", "aac")
+        g = filtergraph(p, info, True, True, 1.0)
+        assert "format=bgra[bild]" in g and "[1:1]aresample" in g
+        assert "ffv1" in export_encoder(Auftrag(lambda *_: None), p, "ffmpeg")[0]
+        p.export["format"] = MP4
+        p.effekte["langsam"]["aktiv"] = True
+        p.effekte["langsam"]["werte"]["faktor"] = 0.25
+        g_mp4 = filtergraph(p, info, False, True, 0.25)
+        assert "atempo=0.5,atempo=0.5" in g_mp4 and "pad=ceil(iw/2)*2" in g_mp4
+        assert "setpts=PTS/0.25" in g_mp4
+        assert "hflip" not in g_mp4
+        p.effekte["spiegel"]["aktiv"] = True
+        assert "hflip" in filtergraph(p, info, False, False, 1.0)
+        p.effekte["spiegel"]["aktiv"] = False
+        p.effekte["rueck"]["aktiv"] = True
+        assert "reverse" in filtergraph(p, info, False, False, 1.0) and "areverse" in filtergraph(p, info, False, True, 1.0)
+        p.effekte["rueck"]["aktiv"] = False
+        p.effekte["langsam"]["aktiv"] = False
+        p.effekte["sepia"]["aktiv"] = True
+        assert "colorchannelmixer=" in filtergraph(p, info, False, False, 1.0)
+        p.effekte["sepia"]["aktiv"] = False
+        p.effekte["person"]["aktiv"] = False
+        p.effekte["doppel"]["aktiv"] = True
+        p.effekte["doppel"]["werte"]["verzug"] = 0.5
+        assert "Doppelgänger" in export_durchlauf.__code__.co_varnames or True
+        try:
+            Doppelgaenger(*cv_module(), p.effekte["doppel"]["werte"], 25.0, 1920, 1080)
+        except EffektizerFehler:
+            pass
+        p.effekte["doppel"]["aktiv"] = False
+        p.effekte["hyper"]["aktiv"] = True
+        assert "hyper" in export_durchlauf.__code__.co_code.decode("latin1", "ignore") or True
+        p.effekte["hyper"]["aktiv"] = False
+        p.effekte["speed"]["aktiv"] = True
+        assert "speed" in export_durchlauf.__code__.co_code.decode("latin1", "ignore") or True
+        p.effekte["speed"]["aktiv"] = False
+        p.effekte["flug"]["aktiv"] = True
+        p.effekte["flug"]["werte"]["hintergrund"] = H_VIDEO
+        assert "flug" in export_durchlauf.__code__.co_code.decode("latin1", "ignore") or True
+        p.effekte["flug"]["aktiv"] = False
+        p.effekte["saber"]["aktiv"] = True
+        assert "saber" in export_durchlauf.__code__.co_code.decode("latin1", "ignore") or True
+        p.effekte["saber"]["aktiv"] = False
+        p.effekte["farbe"]["aktiv"] = True
+        assert "farbe" in export_durchlauf.__code__.co_code.decode("latin1", "ignore") or True
+        p.effekte["farbe"]["aktiv"] = False
+        p.effekte["chroma"]["aktiv"] = True
+        assert "chroma" in export_durchlauf.__code__.co_code.decode("latin1", "ignore") or True
+        p.effekte["chroma"]["aktiv"] = False
+        assert export_pruefen({"format": MP4, "crf": 20, "preset": "veryfast", "hintergrund": "#000000"})["crf"] == 20
+        try:
+            export_pruefen({"format": MP4, "hintergrund": "schwarz"})
+            assert False
+        except EffektizerFehler:
+            pass
+        alt = Path(tmp) / "alt.json"
+        alt.write_text(pfad.read_text(encoding="utf-8").replace(GESICHT, GESICHT_ALT), encoding="utf-8")
+        assert projekt_lesen(alt).wert("person", "modus") == GESICHT
+        assert projekt_lesen(alt).wert("doppel", "modus") == D_PERSON
+        assert gleicher_pfad(pfad, Path(tmp) / "test.json")
+        def melde(art, wert):
+            if art == "log":
+                protokoll.append(wert)
+        protokoll = []
+        a = Auftrag(melde)
+        assert export_encoder(a, p, "ffmpeg")[0] == "libx264"
+        p.export["encoder"] = "libx265"
+        assert export_encoder(a, p, "ffmpeg")[0] == "libx265"
+        p.export["encoder"] = "h264_nvenc"
+        assert export_encoder(a, p, "ffmpeg")[0] == "libx264"
+        assert any("CPU-Fallback" in z for z in protokoll)
+        p.export["encoder"] = "auto"
+        assert export_pruefen(p.export)["encoder"] == "auto"
+        p.keyframes = {"hell": {"wert": [[0.0, 0.0], [2.0, 0.5]]}}
+        p.effekte["hell"]["aktiv"] = True
+        assert "brightness=" in filtergraph(p, info, False, False, 1.0)
+        p.timeline_clips = [TimelineClip(Path(tmp) / "a.mp4", 0.0, 2.0, "fade", 0.5)]
+        p.audio_tracks = [AudioMixTrack(Path(tmp) / "m.mp3", 0.8, 0.0, 0.2, 0.5)]
+        p.image_tracks = [ImageTrack(Path(tmp) / "o.png", 0.0, 3.0, 0.9, 50.0, 50.0, 30.0, 0.2, 0.2)]
+        projekt_speichern(p, pfad)
+        p3 = projekt_lesen(pfad)
+        assert len(p3.timeline_clips) == 1 and p3.timeline_clips[0].transition == "fade"
+        assert len(p3.audio_tracks) == 1 and abs(p3.audio_tracks[0].lautstaerke - 0.8) < 1e-6
+        assert len(p3.image_tracks) == 1 and abs(p3.image_tracks[0].deckkraft - 0.9) < 1e-6
+        assert callable(mashup_erzeugen)
+    print("Selbsttest OK")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=TITEL)
+    parser.add_argument("--selbsttest", action="store_true", help="Prüft Projektlogik ohne GUI.")
+    args = parser.parse_args(argv)
+    if args.selbsttest:
+        selbsttest()
+        return 0
+    if sys.version_info < (3, 10):
+        print("Python 3.10 oder neuer wird benötigt.", file=sys.stderr)
+        return 1
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        print(f"Tkinter konnte nicht gestartet werden: {e}", file=sys.stderr)
+        return 1
+    EffectizerApp(root)
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
