@@ -1,0 +1,6 @@
+gradio>=4.40.0
+onnxruntime-gpu>=1.18.0
+opencv-python>=4.9.0
+numpy>=1.26.0
+Pillow>=10.0.0
+pyinstaller>=6.6.0

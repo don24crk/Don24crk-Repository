@@ -1,0 +1,15 @@
+gradio>=4.40.0
+onnxruntime-gpu>=1.18.0
+opencv-python>=4.9.0
+numpy>=1.26.0
+Pillow>=10.0.0
+
+# Optional: für echte Keyframe-Diffusion in ColorDiffuserAdapter (CUDA/FP16)
+torch>=2.2.0
+diffusers>=0.29.0
+accelerate>=0.30.0
+transformers>=4.40.0
+safetensors>=0.4.2
+
+# Optional: nur für build.bat / EXE-Kompilierung
+pyinstaller>=6.6.0
