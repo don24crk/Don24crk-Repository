@@ -177,6 +177,28 @@ def dedupe_entries(entries: list) -> list:
 
 
 datas = dedupe_entries(datas)
+# --- CUDNN_9_INTERNAL ---
+_cudnn_roots = []
+for _sp in list(site.getsitepackages()) + ([site.getusersitepackages()] if site.getusersitepackages() else []):
+    if _sp:
+        _cudnn_roots.append(Path(_sp) / "nvidia" / "cudnn" / "bin")
+        _cudnn_roots.append(Path(_sp) / "nvidia")
+for _env in ("CUDNN_PATH", "CUDNN_ROOT", "CUDA_PATH"):
+    _val = os.environ.get(_env)
+    if _val:
+        _cudnn_roots.append(Path(_val) / "bin")
+
+for _root in _cudnn_roots:
+    if not _root.exists():
+        continue
+    for _pat in ("cudnn64_9.dll", "cudnn*9*.dll"):
+        _hits = list(_root.rglob(_pat))
+        if _hits:
+            for _dll in _hits:
+                if _dll.is_file():
+                    binaries.append((str(_dll), "."))
+            break
+
 binaries = dedupe_entries(binaries)
 hiddenimports = sorted(set(hiddenimports))
 

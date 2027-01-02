@@ -8,6 +8,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+# --- ORT_SESSION_CUDNN_GUARD ---
+def _create_ort_session(model_path: Path):
+    sess_opts = ort.SessionOptions()
+    sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+    search_dirs = [
+        Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent / "_internal")),
+        Path(sys.executable).resolve().parent / "_internal",
+        Path(sys.executable).resolve().parent,
+    ]
+    has_cudnn9 = any((d / "cudnn64_9.dll").is_file() for d in search_dirs if d.exists())
+    available = set(ort.get_available_providers())
+
+    providers: list[str] = []
+    if has_cudnn9 and "CUDAExecutionProvider" in available:
+        providers.append("CUDAExecutionProvider")
+    providers.append("CPUExecutionProvider")
+
+    return ort.InferenceSession(str(model_path), sess_options=sess_opts, providers=providers)
+
 # --- PYINSTALLER_PATH_HELPER ---
 def _get_app_roots() -> list[Path]:
     roots: list[Path] = []
@@ -189,7 +209,7 @@ class OnnxColorModel:
                 raise
             sess_opts = ort.SessionOptions()
             sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            self.session = ort.InferenceSession(str(self.path), sess_options=sess_opts, providers=["CPUExecutionProvider"])
+            self.session = _create_ort_session(Path(self.path))
             if hasattr(self, 'input_name') and self.session.get_inputs():
                 self.input_name = self.session.get_inputs()[0].name
             outputs = self.session.run(None, {self.input_name: tensor})

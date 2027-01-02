@@ -1,5 +1,6 @@
 import re
 import shutil
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -13,14 +14,12 @@ if not backup_path.exists():
     shutil.copy2(app_path, backup_path)
 
 text = app_path.read_text(encoding="utf-8")
-changes = []
+changes: list[str] = []
 
-# 1. Sicherstellen, dass ort/np/Path importiert sind (nur falls fehlend)
 if "import onnxruntime as ort" not in text and "import onnxruntime" not in text:
     text = "import onnxruntime as ort\n" + text
     changes.append("import onnxruntime as ort")
 
-# 2. Frozen-Pfad-Helfer für PyInstaller (_MEIPASS / exe_dir) ergänzen
 helper_marker = "# --- PYINSTALLER_PATH_HELPER ---"
 if helper_marker not in text:
     helper_code = f"""{helper_marker}
@@ -32,7 +31,7 @@ def _get_app_roots() -> list[Path]:
         roots.extend([exe_dir, meipass, exe_dir / "_internal"])
     roots.append(Path(__file__).resolve().parent)
     unique: list[Path] = []
-    seen = set()
+    seen: set[str] = set()
     for r in roots:
         key = str(r).lower()
         if key not in seen:
@@ -40,13 +39,16 @@ def _get_app_roots() -> list[Path]:
             unique.append(r)
     return unique
 """
-    anchor = re.search(r"^(?:import |from ).*(?:\r?\n(?:import |from ).*)*", text, flags=re.MULTILINE)
+    anchor = re.search(
+        r"^(?:import |from ).*(?:\r?\n(?:import |from ).*)*",
+        text,
+        flags=re.MULTILINE,
+    )
     if anchor:
         insert_pos = anchor.end()
         text = text[:insert_pos] + "\n\n" + helper_code + text[insert_pos:]
         changes.append("_get_app_roots() helper")
 
-# 3. infer_bgr um automatischen CPUExecutionProvider-Fallback bei cuDNN-Fehlern erweitern
 fallback_marker = "# --- CUDNN_CPU_FALLBACK ---"
 if fallback_marker not in text:
     run_pattern = re.compile(
@@ -79,7 +81,6 @@ if fallback_marker not in text:
         text = run_pattern.sub(replacement, text, count=1)
         changes.append("infer_bgr cuDNN CPU fallback")
 
-# 4. Gradio launch() für lokale EXE robuster machen (falls kein server_name gesetzt)
 cleaned_launch = re.sub(
     r",?\s*prevent_thread_lock\s*=\s*True\s*,?",
     lambda m: ", " if (m.group(0).startswith(",") and m.group(0).endswith(",")) else "",
@@ -94,3 +95,19 @@ if cleaned_launch != text:
 app_path.write_text(text, encoding="utf-8")
 print(f"Aktualisiert: {app_path} (Backup: {backup_path.name})")
 print("Angewendete Patches:", ", ".join(changes) if changes else "keine neuen Änderungen nötig")
+
+verify_text = app_path.read_text(encoding="utf-8")
+remaining_matches = [
+    (idx, line.strip())
+    for idx, line in enumerate(verify_text.splitlines(), start=1)
+    if "prevent_thread_lock" in line
+]
+if remaining_matches:
+    print("WARNUNG: prevent_thread_lock noch vorhanden in app_de.py:")
+    for line_no, content in remaining_matches:
+        print(f"  Zeile {line_no}: {content}")
+else:
+    print("OK: Keine prevent_thread_lock-Referenzen in app_de.py gefunden.")
+
+compile(verify_text, str(app_path), "exec")
+print("OK: py_compile / Syntaxprüfung bestanden.")

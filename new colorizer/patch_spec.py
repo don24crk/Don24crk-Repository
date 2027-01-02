@@ -1,4 +1,6 @@
+import os
 import re
+import site
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -9,7 +11,6 @@ if not spec_path.exists():
 
 text = spec_path.read_text(encoding="utf-8")
 
-# Batch-Reste entfernen, falls eine .spec-Datei verunreinigt wurde
 cleaned_lines = [
     line
     for line in text.splitlines()
@@ -17,7 +18,6 @@ cleaned_lines = [
 ]
 text = "\n".join(cleaned_lines) + "\n"
 
-# spec_root sicher ohne __file__-Vorabauswertung bestimmen
 good_block = (
     'if "SPECPATH" in globals():\n'
     "    spec_root = Path(SPECPATH).resolve()\n"
@@ -26,14 +26,10 @@ good_block = (
     "else:\n"
     "    spec_root = Path.cwd().resolve()"
 )
-spec_root_pattern = re.compile(
-    r"^spec_root\s*=.*$",
-    flags=re.MULTILINE,
-)
+spec_root_pattern = re.compile(r"^spec_root\s*=.*$", flags=re.MULTILINE)
 if spec_root_pattern.search(text):
     text = spec_root_pattern.sub(good_block, text, count=1)
 
-# copy_metadata und collect_all-Pakete sicherstellen
 old_import = (
     "from PyInstaller.utils.hooks import "
     "collect_all, collect_data_files, collect_dynamic_libs"
@@ -49,7 +45,6 @@ if '"groovy"' not in text and old_pkgs in text:
         1,
     )
 
-# cuDNN-9-Muster in dll_patterns ergänzen
 if "cudnn*9*.dll" not in text and '"cudnn_*.dll",' in text:
     text = text.replace(
         '"cudnn_*.dll",',
@@ -57,7 +52,6 @@ if "cudnn*9*.dll" not in text and '"cudnn_*.dll",' in text:
         1,
     )
 
-# Runtime-Hook pyi_rth_cuda_ort.py in Analysis einhängen
 hook_ref = 'str(spec_root / "pyi_rth_cuda_ort.py")'
 if hook_ref not in text:
     if "runtime_hooks=[]," in text:
@@ -69,6 +63,36 @@ if hook_ref not in text:
             text,
             count=1,
         )
+
+cudnn_block = """
+# --- CUDNN_9_INTERNAL ---
+_cudnn_roots = []
+for _sp in list(site.getsitepackages()) + ([site.getusersitepackages()] if site.getusersitepackages() else []):
+    if _sp:
+        _cudnn_roots.append(Path(_sp) / "nvidia" / "cudnn" / "bin")
+        _cudnn_roots.append(Path(_sp) / "nvidia")
+for _env in ("CUDNN_PATH", "CUDNN_ROOT", "CUDA_PATH"):
+    _val = os.environ.get(_env)
+    if _val:
+        _cudnn_roots.append(Path(_val) / "bin")
+
+for _root in _cudnn_roots:
+    if not _root.exists():
+        continue
+    for _pat in ("cudnn64_9.dll", "cudnn*9*.dll"):
+        _hits = list(_root.rglob(_pat))
+        if _hits:
+            for _dll in _hits:
+                if _dll.is_file():
+                    binaries.append((str(_dll), "."))
+            break
+""".strip()
+
+if "# --- CUDNN_9_INTERNAL ---" not in text:
+    for marker in ("binaries = dedupe_entries(binaries)", "a = Analysis("):
+        if marker in text:
+            text = text.replace(marker, cudnn_block + "\n\n" + marker, 1)
+            break
 
 meta_block = """
 for meta_pkg in ("gradio", "gradio_client", "safehttpx", "groovy", "huggingface_hub"):
